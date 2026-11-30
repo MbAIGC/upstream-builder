@@ -3,12 +3,12 @@
     "cline-pass-switcher-go": {
       "build_status": "success",
       "image": "ghcr.io/mbaigc/cline-pass-switcher-go",
-      "image_digest": "sha256:05ead360f5ec0ee8db6a9bf160a8aea50cce1e71e427525e8210420513520a2c",
-      "last_build_attempt_at": "2026-11-01T10:33:25Z",
-      "last_build_attempt_sha": "15d83716440d9819663e2ad95280a0b370b5a9ce",
+      "image_digest": "sha256:2f6d8aa158b80517a414f669d2178e3b4dad849732363f012cdea2e00f825723",
+      "last_build_attempt_at": "2026-11-30T13:47:31Z",
+      "last_build_attempt_sha": "94c48ecafc7399159dce285920c229084369d2d7",
       "last_decision": "sha-changed",
-      "last_successful_build_at": "2026-11-01T10:33:25Z",
-      "last_successful_build_sha": "15d83716440d9819663e2ad95280a0b370b5a9ce",
+      "last_successful_build_at": "2026-11-30T13:47:31Z",
+      "last_successful_build_sha": "94c48ecafc7399159dce285920c229084369d2d7",
       "last_synced_at": "2026-11-30T13:38:01Z",
       "last_synced_sha": "94c48ecafc7399159dce285920c229084369d2d7",
       "platforms": [
@@ -48,6 +48,6 @@
       "resolved_version": "v1.6.7"
     }
   },
-  "updated_at": "2026-11-30T13:38:01Z",
+  "updated_at": "2026-11-30T13:47:31Z",
   "version": 1
 }
