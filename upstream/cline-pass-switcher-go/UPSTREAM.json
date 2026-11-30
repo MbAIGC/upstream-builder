@@ -1,6 +1,6 @@
 {
-  "archive_bytes": 843923,
-  "fetched_at": "2026-11-01T10:26:37Z",
+  "archive_bytes": 843678,
+  "fetched_at": "2026-11-30T13:38:02Z",
   "file_count": 364,
   "note": "上游源码归档的快照（等于上游 tar.gz 的内容，不是上游 git 跟踪文件的子集）。上游 .github/ 已剔除，避免其 workflow 在本仓库被执行。",
   "project": "cline-pass-switcher-go",
@@ -9,10 +9,10 @@
     "value": "main"
   },
   "repo": "https://github.com/Hxjcc/cline-pass-switcher-go",
-  "sha": "15d83716440d9819663e2ad95280a0b370b5a9ce",
+  "sha": "94c48ecafc7399159dce285920c229084369d2d7",
   "stripped": [
     ".github"
   ],
-  "tree_sha256": "93efc53ee1b33c5f0089f34a104c7915eaa31414fd191fdc01f9ef624e0c8576",
-  "version": "15d8371"
+  "tree_sha256": "4e9590983722ef6e68324b44aeabecaa91ae7e15cd8e914df89e024d0f927e5c",
+  "version": "94c48ec"
 }
