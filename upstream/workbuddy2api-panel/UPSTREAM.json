@@ -1,0 +1,17 @@
+{
+  "archive_bytes": 2754110,
+  "fetched_at": "2026-12-26T14:11:55Z",
+  "file_count": 866,
+  "note": "上游源码归档的快照（等于上游 tar.gz 的内容，不是上游 git 跟踪文件的子集）。上游 .github/ 已剔除，避免其 workflow 在本仓库被执行。",
+  "project": "workbuddy2api-panel",
+  "ref": {
+    "type": "release-latest"
+  },
+  "repo": "https://github.com/misakano7545/workbuddy2api-panel",
+  "sha": "a3bf4571a6a1caa37a8c0e683161fb93afffcd03",
+  "stripped": [
+    ".github"
+  ],
+  "tree_sha256": "72d5d69ab784f0aa5a401faae12a44f2d80eb085e742eea8654309606a094b6d",
+  "version": "v2026.12.25.2259"
+}

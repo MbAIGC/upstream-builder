@@ -46,8 +46,19 @@
       "repo": "https://github.com/luawei1/cline2api",
       "resolved_sha": "68751e7ea15e1658da557475dbe3fbcafdcdb076",
       "resolved_version": "v1.6.7"
+    },
+    "workbuddy2api-panel": {
+      "last_decision": "force",
+      "last_synced_at": "2026-12-26T14:11:54Z",
+      "last_synced_sha": "a3bf4571a6a1caa37a8c0e683161fb93afffcd03",
+      "ref": {
+        "type": "release-latest"
+      },
+      "repo": "https://github.com/misakano7545/workbuddy2api-panel",
+      "resolved_sha": "a3bf4571a6a1caa37a8c0e683161fb93afffcd03",
+      "resolved_version": "v2026.12.25.2259"
     }
   },
-  "updated_at": "2026-12-26T09:56:33Z",
+  "updated_at": "2026-12-26T14:11:54Z",
   "version": 1
 }
