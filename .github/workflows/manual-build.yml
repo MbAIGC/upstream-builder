@@ -15,9 +15,9 @@ on:
         type: string
         default: all
       force:
-        description: '忽略 SHA 未变化，强制重新构建'
+        description: '强制重新构建（true=忽略 SHA 未变化与节流；false=增量，未变化则跳过）'
         type: boolean
-        default: false
+        default: true
       publish:
         description: '是否发布镜像和 Release'
         type: boolean

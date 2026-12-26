@@ -35,6 +35,10 @@ on:
         description: '覆盖构建方式（留空用配置）：native|dockerfile|custom'
         type: string
         default: ''
+      checkout_sha:
+        description: '统一 checkout 的仓库 commit（sync 推送快照后传入精确 SHA）'
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -56,6 +60,8 @@ jobs:
       projects: ${{ steps.plan.outputs.projects }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.checkout_sha || github.sha }}
 
       - name: 校验 upstream.json
         run: python3 scripts/ub.py validate
@@ -64,15 +70,25 @@ jobs:
         id: plan
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PROJECT: ${{ inputs.project }}
+          PROJECT: ${{ inputs.project || 'all' }}
           PINS: ${{ inputs.pins }}
           FORCE: ${{ inputs.force }}
+          TARGETS: ${{ inputs.targets }}
         run: |
           set -euo pipefail
-          args=(--project "$PROJECT" --github-output)
-          [ "$FORCE" = "true" ] && args+=(--force)
+          args=(--project "${PROJECT:-all}" --github-output --manifest-out "$RUNNER_TEMP/plan-manifest.json")
+          [ "${FORCE:-false}" = "true" ] && args+=(--force)
           [ -n "$PINS" ] && args+=(--pins "$PINS")
+          [ -n "$TARGETS" ] && args+=(--targets "$TARGETS")
           python3 scripts/ub.py plan "${args[@]}"
+
+      - name: 上传可信计划清单（发布与记录只认这份清单，不信构建产物自报参数）
+        uses: actions/upload-artifact@v4
+        with:
+          name: plan-manifest-a${{ github.run_attempt }}
+          path: ${{ runner.temp }}/plan-manifest.json
+          if-no-files-found: error
+          retention-days: 14
 
       - name: 写入运行摘要
         if: always()
@@ -105,16 +121,22 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.checkout_sha || github.sha }}
 
       - name: 生成项目构建环境变量
         env:
           OWNER: ${{ github.repository_owner }}
+          MATRIX_NAME: ${{ matrix.name }}
+          MATRIX_SHA: ${{ matrix.sha }}
+          MATRIX_VERSION: ${{ matrix.version }}
+          MATRIX_SMOKE_ARCH: ${{ matrix.smoke_arch }}
         run: |
           set -euo pipefail
           python3 scripts/ub.py env \
-            --project "${{ matrix.name }}" \
-            --sha "${{ matrix.sha }}" \
-            --version "${{ matrix.version }}" \
+            --project "$MATRIX_NAME" \
+            --sha "$MATRIX_SHA" \
+            --version "$MATRIX_VERSION" \
             --owner "$OWNER" \
             --format github-env >> "$GITHUB_ENV"
           {
@@ -125,21 +147,17 @@ jobs:
             echo "UB_NATIVE_PER_ARCH=${{ matrix.native_per_arch }}"
             echo "UB_OUT=$RUNNER_TEMP/ub/out-${{ matrix.entry }}"
             echo "UB_CACHE=true"
+            echo "UB_SMOKE_ARCH=$MATRIX_SMOKE_ARCH"
           } >> "$GITHUB_ENV"
 
-      # 手动覆盖（计划 9.3：覆盖必须显式记录，不能静默改变正式配置）
-      - name: 应用手动覆盖
+      # targets 覆盖已在 plan 阶段同步收窄矩阵与发布期望平台；这里只处理构建方式覆盖
+      - name: 应用构建方式手动覆盖
         env:
-          TARGETS: ${{ inputs.targets }}
           BUILD_TYPE: ${{ inputs.build_type }}
         run: |
           set -euo pipefail
-          if [ -n "$TARGETS" ]; then
-            echo "::warning::手动覆盖目标架构：$TARGETS（覆盖了 upstream.json 的配置）"
-            echo "UB_ENTRY_TARGETS=$TARGETS" >> "$GITHUB_ENV"
-            echo "UB_ENTRY_DOCKER_TARGETS=$(printf '%s' "$TARGETS" | tr ',' ' ')" >> "$GITHUB_ENV"
-          fi
           if [ -n "$BUILD_TYPE" ]; then
+            case "$BUILD_TYPE" in native|dockerfile|custom) ;; *) echo "::error::非法 build_type: $BUILD_TYPE"; exit 1 ;; esac
             echo "::warning::手动覆盖构建方式：$BUILD_TYPE（覆盖了 upstream.json 的配置）"
             echo "UB_METHOD=$BUILD_TYPE" >> "$GITHUB_ENV"
           fi
@@ -208,10 +226,11 @@ jobs:
         run: bash scripts/run-project.sh
 
       - name: 上传构建产物
-        if: always()
+        if: always() && env.UB_OUT != ''
         uses: actions/upload-artifact@v4
         with:
-          name: build-${{ matrix.entry }}
+          # 带 run_attempt 前缀：重跑失败 job 不会与上次 attempt 的 artifact 冲突，发布/记录只下载本次 attempt
+          name: build-a${{ github.run_attempt }}-${{ matrix.entry }}
           path: ${{ env.UB_OUT }}
           if-no-files-found: warn
           retention-days: 14
@@ -230,10 +249,20 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@v4
-
-      - uses: actions/download-artifact@v4
         with:
-          path: artifacts
+          ref: ${{ inputs.checkout_sha || github.sha }}
+
+      - name: 下载可信计划清单
+        uses: actions/download-artifact@v4
+        with:
+          name: plan-manifest-a${{ github.run_attempt }}
+          path: artifacts/plan
+
+      - name: 下载本次 attempt 的构建产物
+        uses: actions/download-artifact@v4
+        with:
+          pattern: build-a${{ github.run_attempt }}-*
+          path: artifacts/build
 
       - name: 安装 skopeo
         run: |
@@ -243,7 +272,8 @@ jobs:
       - name: 推送镜像并晋升标签
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          UB_ARTIFACTS: ${{ github.workspace }}/artifacts
+          UB_ARTIFACTS: ${{ github.workspace }}/artifacts/build
+          UB_PLAN_MANIFEST: ${{ github.workspace }}/artifacts/plan/plan-manifest.json
           UB_OUT: ${{ runner.temp }}/publish
         run: |
           set -euo pipefail
@@ -254,7 +284,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: published
+          name: published-a${{ github.run_attempt }}
           path: ${{ runner.temp }}/publish
           if-no-files-found: warn
           retention-days: 14
@@ -269,16 +299,27 @@ jobs:
       contents: write          # 只有这一层能写 Release
     steps:
       - uses: actions/checkout@v4
-
-      - uses: actions/download-artifact@v4
         with:
-          path: artifacts
+          ref: ${{ inputs.checkout_sha || github.sha }}
+
+      - name: 下载可信计划清单
+        uses: actions/download-artifact@v4
+        with:
+          name: plan-manifest-a${{ github.run_attempt }}
+          path: artifacts/plan
+
+      - name: 下载本次 attempt 的构建产物
+        uses: actions/download-artifact@v4
+        with:
+          pattern: build-a${{ github.run_attempt }}-*
+          path: artifacts/build
 
       - name: 发布 GitHub Release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          UB_ARTIFACTS: ${{ github.workspace }}/artifacts
+          UB_ARTIFACTS: ${{ github.workspace }}/artifacts/build
+          UB_PLAN_MANIFEST: ${{ github.workspace }}/artifacts/plan/plan-manifest.json
           UB_OUT: ${{ runner.temp }}/release
         run: |
           set -euo pipefail
@@ -289,7 +330,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: released
+          name: released-a${{ github.run_attempt }}
           path: ${{ runner.temp }}/release
           if-no-files-found: warn
           retention-days: 14
@@ -304,15 +345,45 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
-
-      - uses: actions/download-artifact@v4
         with:
-          path: artifacts
+          ref: ${{ github.event.repository.default_branch || 'main' }}
+
+      - name: 下载可信计划清单与构建产物
+        uses: actions/download-artifact@v4
+        with:
+          pattern: plan-manifest-a${{ github.run_attempt }}
+          path: artifacts/plan
+          merge-multiple: true
+
+      - name: 下载本次 attempt 的 build 产物目录
+        uses: actions/download-artifact@v4
+        with:
+          pattern: build-a${{ github.run_attempt }}-*
+          path: artifacts/build
+
+      - name: 下载发布成功元数据（可选：发布失败时可能不存在）
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: published-a${{ github.run_attempt }}
+          path: artifacts/published
+
+      - name: 下载 Release 成功元数据（可选）
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: released-a${{ github.run_attempt }}
+          path: artifacts/released
 
       - name: 记录状态并生成报告
         id: record
         env:
           UB_ARTIFACTS: ${{ github.workspace }}/artifacts
+          UB_BUILD_ARTIFACTS: ${{ github.workspace }}/artifacts/build
+          UB_PUBLISHED_ARTIFACTS: ${{ github.workspace }}/artifacts/published
+          UB_RELEASED_ARTIFACTS: ${{ github.workspace }}/artifacts/released
+          UB_PLAN_MANIFEST: ${{ github.workspace }}/artifacts/plan/plan-manifest.json
+          UB_PUBLISH_EXPECTED: ${{ inputs.publish }}
           UB_RUN_ID: ${{ github.run_id }}
           UB_REPO_ROOT: ${{ github.workspace }}
         continue-on-error: true
@@ -328,7 +399,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: build-report
+          name: build-report-a${{ github.run_attempt }}
           path: |
             reports/build-report.json
             reports/run-results
@@ -340,16 +411,31 @@ jobs:
         env:
           RECORD_OUTCOME: ${{ steps.record.outcome }}
           BUILD_RESULT: ${{ needs.build.result }}
+          PUBLISH_IMAGE_RESULT: ${{ needs.publish-image.result }}
+          PUBLISH_RELEASE_RESULT: ${{ needs.publish-release.result }}
+          HAS_RELEASE: ${{ needs.plan.outputs.has_release }}
+          INPUT_PUBLISH: ${{ inputs.publish }}
         run: |
           set -euo pipefail
           {
             echo "## 结果"
             echo ""
             echo "- build Job: $BUILD_RESULT"
+            echo "- publish-image Job: $PUBLISH_IMAGE_RESULT"
+            echo "- publish-release Job: $PUBLISH_RELEASE_RESULT"
             echo "- 记录 Job: $RECORD_OUTCOME"
           } >> "$GITHUB_STEP_SUMMARY"
           # 不把部分失败伪装成全部成功（计划 9.2）
-          if [ "$BUILD_RESULT" != "success" ] || [ "$RECORD_OUTCOME" != "success" ]; then
-            echo "::error::本次运行存在失败的项目，见构建报告 build-report"
+          failed=0
+          [ "$BUILD_RESULT" = "success" ] || failed=1
+          [ "$RECORD_OUTCOME" = "success" ] || failed=1
+          if [ "$INPUT_PUBLISH" = "true" ]; then
+            [ "$PUBLISH_IMAGE_RESULT" = "success" ] || failed=1
+            if [ "$HAS_RELEASE" = "true" ]; then
+              [ "$PUBLISH_RELEASE_RESULT" = "success" ] || failed=1
+            fi
+          fi
+          if [ "$failed" -ne 0 ]; then
+            echo "::error::本次运行存在构建、发布或记录失败，见构建报告 build-report"
             exit 1
           fi

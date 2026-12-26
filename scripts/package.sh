@@ -15,9 +15,16 @@ assets="${UB_RELEASE_ASSETS:-}"
 [ -n "${assets// /}" ] || { log "release.assets 为空，改用 build targets"; assets="$(asset_suffix_of_list "$UB_BUILD_TARGETS")"; }
 
 mkdir -p "$UB_OUT/packages"
+made=0
+missing=0
 for suffix in $assets; do
+  suffix="$(asset_suffix_of "$suffix")"
   srcdir="$project_dist/$suffix"
-  [ -d "$srcdir" ] || { warn "缺少该目标的产物目录，跳过: $srcdir"; continue; }
+  if [ ! -d "$srcdir" ]; then
+    warn "缺少 release.assets 声明的目标产物目录: $srcdir"
+    missing=$((missing + 1))
+    continue
+  fi
 
   ship="$(mktemp -d)"
   # 产物本体
@@ -40,11 +47,15 @@ EOF
   # 校验和（对包内所有文件）
   ( cd "$ship" && find . -type f ! -name SHA256SUMS -printf '%P\n' | sort | xargs -r sha256sum > SHA256SUMS )
 
-  pkg="$UB_OUT/packages/${UB_NAME}-${UB_VERSION}-${suffix}.tar.gz"
+  safe_ver="${UB_VERSION//\//_}"
+  pkg="$UB_OUT/packages/${UB_NAME}-${safe_ver}-${suffix}.tar.gz"
   tar czf "$pkg" -C "$ship" .
-  sha256_of "$pkg" > "${pkg}.sha256"
+  printf '%s  %s\n' "$(sha256_of "$pkg")" "$(basename "$pkg")" > "${pkg}.sha256"
   rm -rf "$ship"
   log "已打包 $pkg ($(du -h "$pkg" | cut -f1))"
+  made=$((made + 1))
 done
 
 ls -la "$UB_OUT/packages"
+[ "$missing" -eq 0 ] || die "有 $missing 个 release.assets 目标缺少编译产物，拒绝打出不完整 Release"
+[ "$made" -gt 0 ] || die "release.binary=true 但未打出任何二进制包"

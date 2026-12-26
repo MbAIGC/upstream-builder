@@ -10,9 +10,19 @@ source "$(dirname "$0")/lib.sh"
 export UB_REPO_ROOT="${UB_REPO_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 ub_init_paths
 
-# 矩阵条目可以收窄目标集合（原生 arm runner 路径：每个 entry 只做一个架构）
-[ -n "${UB_ENTRY_TARGETS:-}" ] && export UB_BUILD_TARGETS="$UB_ENTRY_TARGETS"
-[ -n "${UB_ENTRY_DOCKER_TARGETS:-}" ] && export UB_DOCKER_TARGETS="$UB_ENTRY_DOCKER_TARGETS"
+# 矩阵条目可以收窄目标集合（含收窄为空的纯镜像/纯二进制 entry）。
+# 用 ${VAR+x} 判断“是否已设置”，空字符串也是显式覆盖，不能回退成全量目标。
+if [ -n "${UB_ENTRY_TARGETS+x}" ]; then
+  export UB_BUILD_TARGETS="$(each_target "$UB_ENTRY_TARGETS" | tr '\n' ' ')"
+fi
+if [ -n "${UB_ENTRY_DOCKER_TARGETS+x}" ]; then
+  export UB_DOCKER_TARGETS="$(each_target "$UB_ENTRY_DOCKER_TARGETS" | tr '\n' ' ')"
+fi
+# 逗号分隔的 UB_BUILD_TARGETS（手动输入场景）也统一归一为空格分隔
+export UB_BUILD_TARGETS="$(each_target "${UB_BUILD_TARGETS:-}" | tr '\n' ' ')"
+
+# build.env 在父进程 export，让 prepare / build-native / custom / build-docker 子进程都能拿到
+ub_export_env_json "${UB_ENV_JSON:-{\}}"
 
 status=success
 error=""
@@ -25,7 +35,24 @@ started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 run_all() {
   step="prepare";                bash "$UB_REPO_ROOT/scripts/prepare.sh"     || return 1
 
-  if is_true "${UB_BUILD_ENABLED:-false}" && [ "${UB_METHOD}" != "dockerfile" ]; then
+  if is_true "${UB_BUILD_ENABLED:-false}" && [ "${UB_METHOD}" = "custom" ]; then
+    step="build-custom"
+    (
+      s="${UB_BUILD_SCRIPT:-}"
+      [ -n "$s" ] || die "method=custom 但未配置 build.script"
+      case "$s" in /*|*..*|*\\*) die "非法适配器脚本路径: $s" ;; esac
+      script_path=""
+      if [ -f "$UB_REPO_ROOT/$s" ]; then
+        script_path="$UB_REPO_ROOT/$s"
+      elif [ -f "$UB_SRC/$s" ]; then
+        script_path="$UB_SRC/$s"
+      else
+        die "适配器脚本不存在（管理仓库或上游快照均未找到）: $s"
+      fi
+      group "custom 适配器: $script_path"
+      cd "$UB_SRC/$UB_WORKDIR" && bash "$script_path"
+    ) || return 1
+  elif is_true "${UB_BUILD_ENABLED:-false}" && [ "${UB_METHOD}" != "dockerfile" ]; then
     step="build-native";         bash "$UB_REPO_ROOT/scripts/build-native.sh" || return 1
   elif [ "${UB_METHOD}" = "dockerfile" ]; then
     log "build.method=dockerfile：编译在 Dockerfile 内完成，跳过原生编译"
@@ -53,7 +80,7 @@ elif [ -f "$UB_SRC/UPSTREAM.json" ]; then
   cp "$UB_SRC/UPSTREAM.json" "$UB_OUT/$UB_NAME.source.json"
 fi
 
-python3 - "$UB_OUT/result.json" "$status" "$error" "$started" "$UB_OUT" <<'PY'
+if ! python3 - "$UB_OUT/result.json" "$status" "$error" "$started" "$UB_OUT" <<'PY'
 import json, os, sys
 out_path, status, error, started, out_dir = sys.argv[1:6]
 
@@ -89,6 +116,10 @@ result = {
 json.dump(result, open(out_path, "w"), indent=2, ensure_ascii=False)
 print(json.dumps(result, indent=2, ensure_ascii=False))
 PY
+then
+  echo "ERROR: 写入 result.json 失败（UB_OUT=$UB_OUT）" >&2
+  exit 1
+fi
 
 if [ "$status" != "success" ]; then
   exit 1

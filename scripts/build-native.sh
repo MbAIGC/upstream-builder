@@ -15,6 +15,13 @@ mkdir -p "$project_dist"
 
 build_go() {
   local os="$1" arch="$2" outdir="$3"
+  if [ -n "${UB_NATIVE_COMMAND:-}" ]; then
+    local cmd
+    cmd="$(expand_cmd "$UB_NATIVE_COMMAND" "$os" "$arch" "$outdir")"
+    log "执行 native_command: $cmd"
+    ( cd "$UB_SRC/$UB_WORKDIR" && bash -c "$cmd" )
+    return $?
+  fi
   need go
   local -a args=()
   if is_true "$UB_TRIMPATH"; then args+=(-trimpath); fi
@@ -76,13 +83,20 @@ build_node() {
   mkdir -p "$outdir/app"
   ( cd "$UB_SRC/$UB_WORKDIR" \
     && cp -a package.json "$outdir/app/" \
-    && [ -d node_modules ] && cp -a node_modules "$outdir/app/" || true )
+    && { [ ! -d node_modules ] || cp -a node_modules "$outdir/app/"; } )
   group_end
   warn "node 默认打包较粗糙（复制 package.json + node_modules）；原生模块无法跨架构，生产建议 build.native_command"
 }
 
 build_rust() {
   local os="$1" arch="$2" outdir="$3"
+  if [ -n "${UB_NATIVE_COMMAND:-}" ]; then
+    local cmd
+    cmd="$(expand_cmd "$UB_NATIVE_COMMAND" "$os" "$arch" "$outdir")"
+    log "执行 native_command: $cmd"
+    ( cd "$UB_SRC/$UB_WORKDIR" && bash -c "$cmd" )
+    return $?
+  fi
   need cargo
   local triple
   triple="$(rust_triple_of "$os/$arch")"

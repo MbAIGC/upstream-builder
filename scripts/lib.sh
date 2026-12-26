@@ -24,8 +24,8 @@ if [ -z "${UB_LIB_LOADED:-}" ]; then
 
   sha256_of() { sha256sum "$1" | awk '{print $1}'; }
 
-  # "linux/amd64 linux/arm64" -> 逐行
-  each_target() { printf '%s\n' $1 | sed '/^$/d'; }
+  # "linux/amd64,linux/arm64" 或 "linux/amd64 linux/arm64" -> 逐行（兼容逗号与多余空白）
+  each_target() { printf '%s\n' "${1:-}" | tr ',' ' ' | tr -s '[:space:]' '\n' | sed '/^$/d'; }
 
   goos_of()   { case "$1" in linux) echo linux ;; darwin) echo darwin ;; windows) echo windows ;; *) die "不支持的 os: $1" ;; esac; }
   goarch_of() { case "$1" in amd64) echo amd64 ;; arm64) echo arm64 ;; arm) echo arm ;; *) die "不支持的 arch: $1" ;; esac; }
@@ -106,14 +106,33 @@ if [ -z "${UB_LIB_LOADED:-}" ]; then
     printf '%s' "$cmd"
   }
 
-  # build.env / docker.env 之类的小 map -> KEY=VALUE 行
+  # build.env / build_args 之类的小 map -> KEY=VALUE 行（坏 JSON 或非字符串值必须失败，不能静默丢配置）
   json_to_env_lines() {
     python3 -c '
-import json,sys
-try: d=json.loads(sys.argv[1] or "{}")
-except Exception: d={}
-for k,v in d.items(): print(f"{k}={v}")
+import json, re, sys
+d = json.loads(sys.argv[1] or "{}")
+if not isinstance(d, dict):
+    raise SystemExit("env/build_args 必须是 JSON 对象")
+for k, v in d.items():
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", str(k)):
+        raise SystemExit(f"非法环境变量名: {k!r}")
+    if isinstance(v, bool) or not isinstance(v, (str, int, float)):
+        raise SystemExit(f"变量 {k} 的值必须是字符串或数字")
+    s = str(v)
+    if "\n" in s or "\r" in s or "\x00" in s:
+        raise SystemExit(f"变量 {k} 的值不能含换行或 NUL")
+    print(f"{k}={s}")
 ' "$1"
+  }
+
+  # 在当前 shell 进程内 export build.env（子进程 export 退出即丢，必须由父进程统一 export）
+  ub_export_env_json() {
+    local raw lines line
+    raw="${1:-{\}}"
+    lines="$(json_to_env_lines "$raw")" || die "解析 build.env 失败"
+    while IFS= read -r line; do
+      [ -n "$line" ] && export "$line"
+    done <<< "$lines"
   }
 
   # 执行 build.assets（架构无关的准备步骤：前端构建、代码生成……）

@@ -212,14 +212,18 @@ docs/verification/          本地实测日志与复现脚本
 | `build.language` | `go` / `python` / `node` / `rust` / `none`（纯镜像项目） |
 | `build.method` | `native` / `dockerfile` / `custom` |
 | `build.package` | **必填且必须是真实入口**。`cline-pass-switcher-go` 的入口是 `./cmd/cline-pass-switcher`，写 `.` 会报 `no Go files` |
-| `build.assets[]` | 架构无关的准备步骤（前端构建等），在构建 Job 的 amd64 runner 上只跑一次 |
+| `build.assets[]` | 架构无关的准备步骤（前端构建等）。单 entry 时在编译前跑一次；拆成多个 matrix entry 时每个 entry 在自己的 runner 上各跑一次 |
+| `build.native_command` | 可选自定义编译命令（支持 `{os}` `{arch}` `{outdir}` `{target}` 占位符），在 native 模式下优先于默认语言构建 |
+| `build.script` | `build.method=custom` 时必填的适配器脚本相对路径（先在管理仓库根目录找，再在上游快照找），约定见 `adapters/README.md` |
+| `build.env` / `build_args` | `build.env` 在父进程 export 给准备/测试/编译子进程；`docker.build_args`（兼容合并 `build.build_args`）作为 Docker `--build-arg`，支持 `{version}`/`{short_sha}` 占位符，并默认注入 `APP_VERSION`/`VERSION`（可用同名配置覆盖） |
 | `build.test.required` | `false`（默认）时测试失败只告警；上游测试常依赖网络/凭据 |
 | `build.cross_compile` | `go`/`rust` 为 `true`；`python`/`node` 冻结产物必须 `false` |
-| `docker.strategy` | `upstream`（用上游 Dockerfile，**优先**）/ `generated` / `custom` |
+| `docker.strategy` | `upstream`（用上游 Dockerfile，**优先**）/ `generated`（目前仅支持 Go 模板）/ `custom` |
+| `docker.base_image` | `generated` 模板的基础镜像（需 Alpine 兼容，模板内使用 `apk`） |
 | `docker.native_per_arch` | `false`（默认）= 一个 amd64 runner + QEMU；`true` = 每个架构一个原生 runner |
 | `docker.provenance` | 保持 `false`。开启会让 GHCR 出现 `unknown/unknown` 架构条目 |
 | `docker.tags` | 支持 `{version}` `{short_sha}` `{sha}` `{name}`；第一个 `sha-*` 固定为不可变标签 |
-| `docker.smoke` | **必须显式指定** `container_port` + `path` + `expect`；见下方"健康检查" |
+| `docker.smoke` | 默认走 `container_port` + `path` + `expect`；特殊监听/状态码场景用 `command` 在容器内探活，可用 `smoke.env` 给容器传 `-e` 环境变量；见下方"健康检查" |
 | `release.tag_strategy` | `upstream-tag` / `sha` / `rolling-prerelease` |
 
 > **Release tag 带项目前缀**：Release 是仓库级命名空间，N 个项目共用一个仓库，
@@ -229,6 +233,27 @@ docs/verification/          本地实测日志与复现脚本
 > 该 Job 还会被 `plan` 输出的 `has_release` 直接跳过，不占用 runner。
 > 想开回来：把某个项目的 `release.enabled` 改成 `true`（`binary` 与 `tag_strategy` 已经配好，
 > 不用改别的）。Release 的四种情形（新建 / 滚动更新 / 正式版不覆盖 / 只补缺失资产）已用桩程序验证。
+
+### 发布与状态的不变量（全量审查修复后）
+
+- **可信清单隔离权限**：`plan` Job（不跑上游代码）上传 `plan-manifest`；构建产物里的 `name`/`entry`/`image-meta.json`
+  只用于交叉核对。`publish` / `record` 只接受清单中声明的 `(name, entry)`，且严格校验命名，构建侧无法借发布 Job 的
+  `packages:write` 凭据篡改推送目标、覆盖发布脚本或目录穿越。
+- **候选验证后才碰正式标签**：`publish-image.sh` 先推 `stage-*` 候选并校验真实平台清单（单平台 manifest 读 config 的
+  `os/architecture`，同样按完整平台列表严格比对），通过后才写 `sha-*` 标签，并按固定 digest 晋升、复核全部标签。
+- **部分失败绝不晋升也不记成功**：同一项目任一期望 entry 缺失 `result.json` 或构建失败，该项目不发布镜像/Release；
+  构建全成功但发布失败/缺少成功证明，也记为失败且不更新 `last_successful_build_sha`，下一次 sync 会自动重试。
+  同次运行里健康的其它项目仍会正常发布与记录（单项目发布失败不阻断后续项目）。
+- **手动入口语义**：`manual-build` 的 `force` 默认 `true`（立即重建）；手动 `publish=false` 只验证构建，状态记录
+  `publish_status=skipped`，**不推进** `last_successful_build_sha`（下次正常 sync 仍会正式构建发布）；手动 `targets`
+  缩窄架构时只推隔离的 `sha-<short>-ov-*` 标签、不移动 `latest`，也不推进正式完成 SHA。
+- **状态与 artifact 抗并发**：`plan` 不再提前改写 `last_synced_*`，SHA 无变化时 `save_state` 不产生纯时间戳提交（不再有
+  每日空 `chore(sync)` 提交）；`record-all` 按项目聚合后只写一次状态；所有 artifact 名带 `run_attempt`，
+  Re-run failed jobs 不会 409 冲突或串用上一次 attempt 的 `published`/`released` 元数据；sync 触发 build 时传精确
+  `checkout_sha` 保证各 Job 使用同一份脚本与快照配置。
+- **注意原生 concurrency 语义**：`build` / `sync` 设了 `cancel-in-progress: false`，同组最多保留 1 个 running + 1 个
+  pending；若连续触发第 3 次，旧的 pending 会被新 run 取代（取消）——需要排队多个不同项目时请在上一轮跑完后再触发，
+  或用一次 `project=a,b` 合并触发。
 
 ### 健康检查不能猜
 
@@ -316,14 +341,18 @@ Go 原生编译（`./cmd/cline-pass-switcher`）、上游 Dockerfile 构建、sm
 打包（含 LICENSE/SOURCE.txt/SHA256SUMS）、发布路径（`oci-archive` → registry → 晋升后 digest 一致）、
 Python 适配器与按架构矩阵展开、记录与报告（含部分失败如实上报）。
 
-**尚未在真实 CI 上跑过（需要你的仓库来验证）：**
-1. GitHub Actions 实际执行（YAML 已通过解析与结构校验，但没跑过）。
-2. 推送到**你的** GHCR、GHCR 首次创建 package 的可见性（默认 private，改可见性不能可靠自动化，
-   见评审 §3.3：需要一次性人工设置，或改用带 `write:packages` 的 PAT）。
-3. `ubuntu-24.04-arm` 原生 runner（仅公共仓库可用）。
-4. 多架构（>1 平台）合并：本地无 arm64 环境，只验证了单架构 archive 的推送与 digest 一致；
-   N 个分架构 archive 用 `imagetools create` 合成的路径未在真实环境跑过。
-5. `actions/cache` 的实际命中行为、`gh release create` 的幂等路径。
+**已在 GitHub Actions 真实跑通的路径：**
+`sync.yml` 解析 → 快照落库提交 → `gh workflow run build.yml` 触发构建；Go 交叉编译与 Dockerfile 构建、
+smoke 门禁（含自定义 `command`）、多架构（amd64+arm64）OCI index 构建与推送、`sha-*` 标签 + 架构清单校验 +
+`latest`/版本标签晋升与 digest 复核、`record` 写状态与成功/失败如实反映。构建器自身的回归测试套件由
+`self-test.yml` 在 CI 上自动运行（不编译上游、不跑上游容器）。
+
+**仍需注意或未覆盖的场景：**
+1. GHCR 首次新建 package 的默认可见性（`workbuddy2api-panel` 已确认可匿名拉取；其它新包首次推送后若匿名拉取失败，
+   需到 Packages 设置里一次性改为 public）。
+2. `docker.native_per_arch=true` 的 `ubuntu-24.04-arm` 原生 runner 与「N 个单架构 archive 经 `imagetools create`
+   合成 manifest list」的完整真实 CI 路径（当前 3 个项目都是 `native_per_arch=false` 单 entry 多架构 index，不在此路径）。
+3. 真实 GitHub Release 上传（当前所有项目 `release.enabled=false`；相关脚本已用桩测试覆盖幂等/补资产逻辑）。
 
 ---
 

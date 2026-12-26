@@ -30,7 +30,17 @@ PY
 )
   set -- "${paths[@]}"
   warn "未指定 pathspec，只提交配置里的默认路径：$*"
-  others="$(git status --porcelain | grep -v -E "^.. ($(printf '%s|' "$@" | sed 's/|$//'))" || true)"
+  others="$(python3 - "$@" <<'PY'
+import subprocess, sys
+paths = set(sys.argv[1:])
+out = []
+for line in subprocess.run(["git", "status", "--porcelain"], capture_output=True, text=True).stdout.splitlines():
+    p = line[3:].strip('"')
+    if p not in paths and not any(p.startswith(x.rstrip("/") + "/") for x in paths):
+        out.append(line)
+print("\n".join(out))
+PY
+)"
   if [ -n "$others" ]; then
     warn "以下改动不会被提交（如需包含请显式传 pathspec）："
     printf '%s\n' "$others" | sed 's/^/    /' >&2
@@ -40,6 +50,11 @@ fi
 git config user.name  "github-actions[bot]"
 git config user.email "github-actions[bot]@users.noreply.github.com"
 
+branch="${GITHUB_REF_NAME:-main}"
+if [ "${GITHUB_REF_TYPE:-branch}" = "tag" ]; then
+  die "当前 ref 是 tag（$branch），拒绝提交并推成同名分支"
+fi
+
 # -f 强制纳入：快照的语义是「上游 tar.gz 的内容」，不能受上游 .gitignore 影响
 # （实测会被丢掉的是 *_test.go 这类文件）
 git add -A -f -- "$@"
@@ -47,20 +62,23 @@ if git diff --cached --quiet; then
   log "没有需要提交的变更（$*）"
   exit 0
 fi
-git commit -q -m "$msg"
+git commit -q -m "$msg" -- "$@"
 log "已提交：$msg"
-
-branch="${GITHUB_REF_NAME:-main}"
 for i in 1 2 3 4 5; do
   if git push origin "HEAD:$branch"; then
     log "已推送到 $branch（第 $i 次尝试）"
     exit 0
   fi
   log "推送被拒（可能另一条 workflow 同时在写），rebase 后重试 #$i"
-  if ! git pull --rebase --autostash origin "$branch"; then
+  if ! git pull --rebase origin "$branch"; then
     git rebase --abort >/dev/null 2>&1 || true
-    die "rebase 失败：本地有与远端冲突的改动（例如未跟踪的 upstream/）。清理后重试。"
+    log "rebase 与远端并发改动冲突，已回滚 rebase，稍后重试 #$i"
+    sleep 3
+    continue
   fi
-  sleep 3
+  if [ -n "$(git ls-files -u)" ]; then
+    die "工作区存在未解决冲突（git ls-files -u 非空），拒绝继续推送"
+  fi
+  sleep 2
 done
 die "推送失败（重试 5 次）"

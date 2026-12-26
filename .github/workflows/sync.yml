@@ -73,9 +73,10 @@ jobs:
           python3 scripts/ub.py sync-source-all "${args[@]}"
 
       - name: 提交快照与状态
-        run: >-
-          bash scripts/commit-and-push.sh
-          "chore(sync): 同步上游源码快照与状态 [skip ci]"
+        id: commit
+        run: |
+          bash scripts/commit-and-push.sh "chore(sync): 同步上游源码快照与状态 [skip ci]"
+          echo "commit_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: 触发构建（显式 dispatch，而不是依赖 push 事件）
         if: steps.plan.outputs.has_work == 'true'
@@ -83,6 +84,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PROJECTS: ${{ steps.plan.outputs.projects }}
           PINS: ${{ steps.plan.outputs.pins }}
+          CHECKOUT_SHA: ${{ steps.commit.outputs.commit_sha }}
         run: |
           set -euo pipefail
           echo "触发的项目: $PROJECTS"
@@ -91,6 +93,7 @@ jobs:
             --ref "$GITHUB_REF_NAME" \
             -f project="$PROJECTS" \
             -f pins="$PINS" \
+            -f checkout_sha="$CHECKOUT_SHA" \
             -f publish=true
 
       - name: 摘要

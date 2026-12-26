@@ -16,10 +16,7 @@ group_end
 
 # build.env: 项目自定义构建环境变量
 if [ -n "${UB_ENV_JSON:-}" ] && [ "$UB_ENV_JSON" != "{}" ]; then
-  while IFS= read -r line; do
-    [ -z "$line" ] && continue
-    export "${line?}"
-  done < <(json_to_env_lines "$UB_ENV_JSON")
+  ub_export_env_json "$UB_ENV_JSON"
 fi
 
 # 架构无关的准备步骤（前端构建等）在构建 Job 的 amd64 runner 上只做一次，

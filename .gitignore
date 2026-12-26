@@ -17,3 +17,6 @@ _dcfg/
 _scratch/
 _ghenv.txt
 _state.json
+
+__pycache__/
+*.pyc

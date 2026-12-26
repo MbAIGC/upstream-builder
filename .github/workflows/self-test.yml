@@ -1,0 +1,50 @@
+name: self-test
+
+# 构建器自身的回归测试：只跑语法检查、配置校验和纯 Python / 桩脚本测试。
+# 不编译任何上游代码、不运行真实上游容器，权限只有 contents: read。
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/**'
+      - 'tests/**'
+      - '.github/workflows/**'
+      - 'docker/**'
+      - 'adapters/**'
+  pull_request:
+    paths:
+      - 'scripts/**'
+      - 'tests/**'
+      - '.github/workflows/**'
+      - 'docker/**'
+      - 'adapters/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: self-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Shell 语法检查
+        run: bash -n scripts/*.sh
+
+      - name: 配置与 Python 语法校验
+        run: |
+          python3 -B scripts/ub.py validate
+          python3 -B -c "import ast, pathlib; ast.parse(pathlib.Path('scripts/ub.py').read_text(encoding='utf-8'))"
+
+      - name: 回归测试（不编译上游、不跑上游容器）
+        run: python3 -B -m unittest discover -s tests -v

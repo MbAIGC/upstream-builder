@@ -15,7 +15,7 @@ need docker
 # 平台列表只从 UB_DOCKER_TARGETS 推导（单一事实来源）。
 # 之前的写法另外维护了一个 UB_DOCKER_PLATFORMS，矩阵收窄目标时两者会不一致，
 # 结果在一个没有 arm64 模拟器的 runner 上仍然去构建 arm64 -> exec format error。
-platforms="${UB_DOCKER_TARGETS// /,}"   # 纯 bash 展开：printf '%s' $VAR 会把多个词粘连
+platforms="$(each_target "$UB_DOCKER_TARGETS" | paste -sd, -)"
 log "docker targets: [$UB_DOCKER_TARGETS] -> platforms=$platforms"
 
 mkdir -p "$UB_OUT"
@@ -33,15 +33,20 @@ fi
 
 # ---- 构建参数 ----
 declare -a build_args=()
-while IFS= read -r line; do
-  [ -z "$line" ] && continue
-  build_args+=(--build-arg "$line")
-done < <(json_to_env_lines "${UB_BUILD_ARGS_JSON:-{}}")
+# 先捕获到变量再循环：命令替换失败能触发 set -e，而 < <(...) 进程替换失败会被 while 掩盖成 0
+ba_lines="$(json_to_env_lines "${UB_BUILD_ARGS_JSON:-{\}}")" || die "UB_BUILD_ARGS_JSON 解析失败"
+if [ -n "$ba_lines" ]; then
+  while IFS= read -r line; do
+    [ -z "$line" ] && continue
+    build_args+=(--build-arg "$line")
+  done <<< "$ba_lines"
+fi
 if [ "${UB_DOCKER_STRATEGY}" = "generated" ]; then
   build_args+=(--build-arg "BASE_IMAGE=${UB_BASE_IMAGE:-alpine:3.22}")
   build_args+=(--build-arg "GO_IMAGE=golang:${UB_GO_VERSION:-1.26}-alpine")
   build_args+=(--build-arg "APP_BINARY=$UB_BINARY")
   build_args+=(--build-arg "APP_NAME=$UB_NAME")
+  build_args+=(--build-arg "GO_WORKDIR=${UB_WORKDIR:-.}")
   build_args+=(--build-arg "GO_PACKAGE=${UB_PACKAGE:-.}")
   build_args+=(--build-arg "APP_LDFLAGS=${UB_LDFLAGS:--s -w}")
 fi
@@ -61,6 +66,15 @@ fi
 # ---------- 1) smoke 门禁：单架构 --load，真跑起来检查 ----------
 if [ -n "${UB_SMOKE_PATH:-}" ] || [ -n "${UB_SMOKE_COMMAND:-}" ]; then
   smoke_tag="ub-smoke-${UB_NAME}:${UB_SHORT_SHA}"
+  smoke_cname="ub-smoke-${UB_NAME}-$$"
+  smoke_start=""
+  cleanup_smoke() {
+    docker logs "$smoke_cname" >&2 2>/dev/null || true
+    docker rm -f "$smoke_cname" >/dev/null 2>&1 || true
+  }
+  # trap 必须在 docker run 之前注册：run 创建了容器但启动失败时也能清理，不残留同名容器
+  trap cleanup_smoke EXIT
+
   group "smoke 门禁：构建单架构镜像并实际启动 (linux/${UB_SMOKE_ARCH})"
   docker buildx build \
     --platform "linux/${UB_SMOKE_ARCH}" \
@@ -70,39 +84,47 @@ if [ -n "${UB_SMOKE_PATH:-}" ] || [ -n "${UB_SMOKE_COMMAND:-}" ]; then
     "${prov[@]}" "${cache_args[@]}" "${build_args[@]}" \
     "$context_dir"
 
-  cid="$(docker run -d --name "ub-smoke-${UB_NAME}" \
+  declare -a smoke_env=(-e "DATA_DIR=/data")
+  se_lines="$(json_to_env_lines "${UB_SMOKE_ENV_JSON:-{\}}")" || die "smoke.env 解析失败"
+  if [ -n "$se_lines" ]; then
+    while IFS= read -r line; do
+      [ -z "$line" ] && continue
+      smoke_env+=(-e "$line")
+    done <<< "$se_lines"
+  fi
+
+  cid="$(docker run -d --name "$smoke_cname" \
           -p "127.0.0.1::${UB_SMOKE_PORT:-80}" \
-          -e "DATA_DIR=/data" \
-          ${UB_SMOKE_ENV_ARGS:-} \
-          "$smoke_tag" ${UB_SMOKE_CONTAINER_CMD:-} )"
-  cleanup_smoke() {
-    docker logs "ub-smoke-${UB_NAME}" >&2 || true
-    docker rm -f "ub-smoke-${UB_NAME}" >/dev/null 2>&1 || true
-  }
-  trap cleanup_smoke EXIT
+          "${smoke_env[@]}" \
+          "$smoke_tag" )"
 
   timeout_s="${UB_SMOKE_TIMEOUT:-60}"
   ok=0
+  start_ts="$(date +%s)"
+  deadline=$((start_ts + timeout_s))
   if [ -n "${UB_SMOKE_COMMAND:-}" ]; then
-    log "smoke：等待容器就绪后执行自定义命令"
-    sleep 3
-    for _ in $(seq 1 "$timeout_s"); do
-      if docker exec "ub-smoke-${UB_NAME}" sh -c "$UB_SMOKE_COMMAND" >/dev/null 2>&1; then ok=1; break; fi
-      sleep 1
+    log "smoke：轮询容器内自定义探活命令，最长 ${timeout_s}s（单次 docker exec 最多 15s）"
+    while [ "$(date +%s)" -lt "$deadline" ]; do
+      running="$(docker inspect -f '{{.State.Running}}' "$smoke_cname" 2>/dev/null || echo false)"
+      [ "$running" = "true" ] || { warn "smoke 容器未在运行（状态=$running）"; break; }
+      if timeout 15 docker exec "$smoke_cname" sh -c "$UB_SMOKE_COMMAND" >/dev/null 2>&1; then ok=1; break; fi
+      sleep 2
     done
   else
-    host_port="$(docker port "ub-smoke-${UB_NAME}" "${UB_SMOKE_PORT}/tcp" 2>/dev/null | head -1 | awk -F: '{print $NF}')"
+    host_port="$(docker port "$smoke_cname" "${UB_SMOKE_PORT}/tcp" 2>/dev/null | head -1 | awk -F: '{print $NF}')"
     [ -n "$host_port" ] || die "无法获取映射端口（容器可能已退出）"
     url="http://127.0.0.1:${host_port}${UB_SMOKE_PATH}"
     log "smoke：轮询 $url，期望状态码 [${UB_SMOKE_EXPECT:-200}]，最多 ${timeout_s}s"
-    for _ in $(seq 1 "$timeout_s"); do
+    while [ "$(date +%s)" -lt "$deadline" ]; do
+      running="$(docker inspect -f '{{.State.Running}}' "$smoke_cname" 2>/dev/null || echo false)"
+      [ "$running" = "true" ] || { warn "smoke 容器未在运行（状态=$running）"; break; }
       code="$(curl -s -o /dev/null -m 3 -w '%{http_code}' "$url" || echo 000)"
       if printf ',%s,' "${UB_SMOKE_EXPECT:-200}" | grep -q ",${code},"; then ok=1; break; fi
-      sleep 1
+      sleep 2
     done
     [ "$ok" = "1" ] || warn "最后一次状态码: ${code:-none}"
   fi
-  docker logs "ub-smoke-${UB_NAME}" 2>&1 | tail -20 || true
+  docker logs "$smoke_cname" 2>&1 | tail -20 || true
   trap - EXIT
   cleanup_smoke
   [ "$ok" = "1" ] || die "smoke 检查未通过，拒绝继续构建镜像（不会污染任何已发布标签）"

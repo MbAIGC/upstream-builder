@@ -16,11 +16,12 @@ WORKDIR /src
 COPY . .
 
 ARG GO_PACKAGE=.
+ARG GO_WORKDIR=.
 ARG APP_LDFLAGS=-s -w
 ARG APP_BINARY=app
 ARG CGO_ENABLED=0
 
-RUN CGO_ENABLED=${CGO_ENABLED} GOOS=linux \
+RUN cd "/src/${GO_WORKDIR}" && CGO_ENABLED=${CGO_ENABLED} GOOS=linux \
     go build -trimpath -ldflags="${APP_LDFLAGS}" -o "/out/${APP_BINARY}" "${GO_PACKAGE}"
 
 ARG BASE_IMAGE=alpine:3.22
@@ -34,8 +35,9 @@ ARG APP_NAME=app
 # 用 ${APP_BINARY} 拼路径会得到一个指向字面量 "${APP_BINARY}" 的坏 ENTRYPOINT。
 COPY --from=builder "/out/${APP_BINARY}" "/usr/local/bin/app"
 
-# 注意：不要在这里臆造端口/启动参数。端口与运行参数由项目的 README 决定，
-# 若项目需要，请在 upstream.json 里显式配置 docker.env / docker.exposed_ports。
+# 注意：不要在这里臆造端口/启动参数。端口与运行参数由项目的 README 决定。
+# 若需要自定义 ENV / EXPOSE / ENTRYPOINT / 降权用户，请用 strategy=upstream 或自带 Dockerfile，
+# 平台生成的模板不支持任意 ENV/EXPOSE 注入。BASE_IMAGE 目前需为 Alpine 兼容镜像（模板使用 apk）。
 ENV APP_NAME=${APP_NAME}
 ENV APP_BINARY=${APP_BINARY}
 ENTRYPOINT ["/usr/local/bin/app"]

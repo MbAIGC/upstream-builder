@@ -17,15 +17,19 @@ upstream-builder engine.
 from __future__ import annotations
 
 import argparse
+import inspect
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
+import socket
 import sys
 import tarfile
 import tempfile
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -33,6 +37,9 @@ from pathlib import Path
 SCHEMA_VERSION = 2
 
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+ENTRY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+DOCKER_TAG_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
 REPO_RE = re.compile(r"^https://github\.com/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+?)(?:\.git)?$")
 IMAGE_RE = re.compile(r"^ghcr\.io/[a-z0-9._-]+/[a-z0-9._/-]+$")
 
@@ -110,21 +117,42 @@ def _check_keys(where, obj, allowed, required=()):
     return problems
 
 
+def _is_bool(v) -> bool:
+    return isinstance(v, bool)
+
+
+def _is_pos_int(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and v > 0
+
+
+def _check_str_map(where, obj) -> list:
+    if not isinstance(obj, dict):
+        return [f"{where}: 必须是 KEY=VALUE 字符串对象"]
+    errs = []
+    for k, v in obj.items():
+        if not isinstance(k, str) or not ENV_KEY_RE.match(k):
+            errs.append(f"{where}: 非法变量名 {k!r}")
+        if not isinstance(v, (str, int, float)) or isinstance(v, bool):
+            errs.append(f"{where}.{k}: 值必须是字符串或数字")
+        elif isinstance(v, str) and ("\n" in v or "\r" in v or "\x00" in v):
+            errs.append(f"{where}.{k}: 值不能包含换行或 NUL 字符")
+    return errs
+
+
 DEFAULTS_KEYS = {"targets", "continue_on_error", "runners"}
-SYNC_KEYS = {"layout", "state_file", "workdir", "upstream_dir"}
+SYNC_KEYS = {"layout", "state_file", "upstream_dir"}
 REF_KEYS = {"type", "value"}
 BUILD_KEYS = {
     "enabled", "language", "method", "go_version", "python_version", "node_version",
-    "workdir", "package", "binary", "ldflags", "trimpath", "env", "script",
-    "targets", "assets", "test", "cross_compile", "build_args", "dist_suffix",
+    "workdir", "package", "binary", "ldflags", "trimpath", "env", "script", "native_command",
+    "targets", "assets", "test", "cross_compile", "build_args",
 }
 TEST_KEYS = {"enabled", "required", "command"}
 DOCKER_KEYS = {
     "enabled", "strategy", "image", "dockerfile", "context", "targets",
-    "provenance", "build_args", "smoke", "platforms", "tags", "native_per_arch", "entrypoint", "env",
-    "exposed_ports", "volumes", "user", "base_image",
+    "provenance", "build_args", "smoke", "platforms", "tags", "native_per_arch", "base_image",
 }
-SMOKE_KEYS = {"container_port", "path", "expect", "timeout", "command"}
+SMOKE_KEYS = {"container_port", "path", "expect", "timeout", "command", "env"}
 RELEASE_KEYS = {"enabled", "binary", "tag_strategy", "assets"}
 PROJECT_KEYS = {"name", "repo", "ref", "version_source", "build", "docker", "release", "sync", "throttle"}
 THROTTLE_KEYS = {"min_interval_hours"}
@@ -141,23 +169,38 @@ def validate_config(cfg) -> list:
 
     defaults = cfg.get("defaults", {})
     p += _check_keys("defaults", defaults, DEFAULTS_KEYS)
+    if not isinstance(defaults, dict):
+        return p + ["defaults: 必须是对象"]
     p += _check_keys("defaults.runners", defaults.get("runners", {}), {"amd64", "arm64", "arm"})
-    for a, lbl in (defaults.get("runners") or {}).items():
-        if not isinstance(lbl, str) or not lbl:
-            p.append(f"defaults.runners.{a}: 必须是 runner label 字符串")
-    for t in defaults.get("targets", []):
+    runners = defaults.get("runners") or {}
+    if isinstance(runners, dict):
+        for a, lbl in runners.items():
+            if not isinstance(lbl, str) or not lbl:
+                p.append(f"defaults.runners.{a}: 必须是 runner label 字符串")
+    dt_def = defaults.get("targets", [])
+    if not isinstance(dt_def, list) or not dt_def:
+        p.append("defaults.targets: 必须是非空数组")
+        dt_def = []
+    if "continue_on_error" in defaults and not _is_bool(defaults["continue_on_error"]):
+        p.append("defaults.continue_on_error: 必须是布尔值")
+    for t in dt_def:
         try:
             parse_target(t)
         except UbError as e:
             p.append(f"defaults.targets: {e}")
 
     sync = cfg.get("sync", {})
+    if not isinstance(sync, dict):
+        p.append("sync: 必须是对象")
+        sync = {}
     p += _check_keys("sync", sync, SYNC_KEYS)
     layout = sync.get("layout", "repo")
-    if layout not in {"none", "repo"}:
+    if not isinstance(layout, str) or layout not in {"none", "repo"}:
         p.append(f"sync.layout: 只支持 'repo'（源码随仓库落库到 upstream/<name>/）或 'none'，收到 {layout!r}")
     if layout == "repo" and not is_safe_relpath(sync.get("upstream_dir", "upstream")):
         p.append(f"sync.upstream_dir: 非法相对路径 {sync.get('upstream_dir')!r}")
+    if "state_file" in sync and not is_safe_relpath(sync.get("state_file")):
+        p.append(f"sync.state_file: 非法相对路径 {sync.get('state_file')!r}")
 
     projects = cfg.get("projects")
     if not isinstance(projects, list) or not projects:
@@ -169,7 +212,7 @@ def validate_config(cfg) -> list:
         where = f"projects[{i}]"
         if isinstance(proj, dict) and proj.get("name"):
             where = f"projects[{i}]({proj['name']})"
-        errs = validate_project(where, proj, defaults)
+        errs = validate_project(where, proj, defaults if isinstance(defaults, dict) else {})
         p += errs
         if isinstance(proj, dict):
             n = proj.get("name")
@@ -189,58 +232,84 @@ def validate_project(where, proj, defaults) -> list:
         p.append(f"{where}.name: 非法项目名（只允许字母数字开头，含 . _ -，禁止 / 与 ..）：{name!r}")
 
     repo = proj.get("repo")
-    if not isinstance(repo, str) or not REPO_RE.match(repo):
+    m_repo = REPO_RE.match(repo) if isinstance(repo, str) else None
+    if not m_repo:
         p.append(f"{where}.repo: 必须是 https://github.com/<owner>/<repo>：{repo!r}")
     else:
-        rname = REPO_RE.match(repo).group(2)
-        if rname.lower() in {"upstream-builder", "."}:
+        if m_repo.group(1) in {".", ".."} or m_repo.group(2) in {".", ".."}:
+            p.append(f"{where}.repo: owner/repo 不能是 . 或 ..：{repo!r}")
+        rname = m_repo.group(2)
+        if rname.lower() == "upstream-builder" and m_repo.group(1).lower() == "mbaigc":
             p.append(f"{where}.repo: 不能把管理仓库自身登记为上游")
 
     ref = proj.get("ref", {})
     p += _check_keys(f"{where}.ref", ref, REF_KEYS, ("type",))
     if isinstance(ref, dict):
         rt = ref.get("type")
-        if rt not in REF_TYPES:
+        if not isinstance(rt, str) or rt not in REF_TYPES:
             p.append(f"{where}.ref.type: 不支持的 ref 类型 {rt!r}（支持 {sorted(REF_TYPES)}）")
-        if rt in {"branch", "tag", "commit"} and not ref.get("value"):
-            p.append(f"{where}.ref.value: ref.type={rt} 时必须提供 value")
-        if rt == "release-latest" and ref.get("value"):
-            p.append(f"{where}.ref.value: ref.type=release-latest 不接受 value")
+        else:
+            if rt in {"branch", "tag", "commit"} and (
+                not isinstance(ref.get("value"), str) or not ref.get("value")
+            ):
+                p.append(f"{where}.ref.value: ref.type={rt} 时必须提供非空字符串 value")
+            if rt == "commit" and isinstance(ref.get("value"), str):
+                if not re.fullmatch(r"[0-9a-fA-F]{7,40}", ref["value"]):
+                    p.append(f"{where}.ref.value: ref.type=commit 时必须是 7~40 位十六进制 commit SHA")
+            if rt == "release-latest" and ref.get("value"):
+                p.append(f"{where}.ref.value: ref.type=release-latest 不接受 value")
 
     vs = proj.get("version_source", "sha")
     if vs not in {"tag", "sha"}:
         p.append(f"{where}.version_source: 必须是 tag 或 sha，收到 {vs!r}")
-    if vs == "tag" and isinstance(ref, dict) and ref.get("type") == "branch":
-        p.append(f"{where}.version_source: ref 是 branch 时不可能有 tag 版本，请用 sha")
+    if vs == "tag" and isinstance(ref, dict) and ref.get("type") in {"branch", "commit"}:
+        p.append(f"{where}.version_source: ref 是 {ref.get('type')} 时不可能有 tag 版本，请用 sha")
 
     p += _check_keys(f"{where}.throttle", proj.get("throttle", {}), THROTTLE_KEYS)
     th = proj.get("throttle", {})
-    if isinstance(th, dict) and "min_interval_hours" in th:
+    if not isinstance(th, dict):
+        p.append(f"{where}.throttle: 必须是对象")
+        th = {}
+    if "min_interval_hours" in th:
         v = th["min_interval_hours"]
-        if not isinstance(v, (int, float)) or v <= 0:
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v <= 0:
             p.append(f"{where}.throttle.min_interval_hours: 必须是正数，收到 {v!r}")
 
     # ---- build ----
     build = proj.get("build", {})
+    if not isinstance(build, dict):
+        p.append(f"{where}.build: 必须是对象")
+        build = {}
     p += _check_keys(f"{where}.build", build, BUILD_KEYS)
+    for bkey in ("enabled", "cross_compile", "trimpath"):
+        if bkey in build and not _is_bool(build[bkey]):
+            p.append(f"{where}.build.{bkey}: 必须是布尔值")
     # 省略 build 段（或显式 enabled=false）表示纯镜像项目，不要求 language/method
     build_enabled = bool(build.get("enabled", bool(build))) if isinstance(build, dict) else False
     if isinstance(build, dict):
         lang = build.get("language", "none")
         method = build.get("method", "none")
-        if lang not in LANGUAGES:
+        if not isinstance(lang, str) or lang not in LANGUAGES:
             p.append(f"{where}.build.language: 不支持 {lang!r}（支持 {sorted(LANGUAGES)}）")
-        if method not in METHODS:
+        if not isinstance(method, str) or method not in METHODS:
             p.append(f"{where}.build.method: 不支持 {method!r}（支持 {sorted(METHODS)}）")
+        if "workdir" in build and not is_safe_relpath(build["workdir"]):
+            p.append(f"{where}.build.workdir: 非法相对路径 {build.get('workdir')!r}")
+        if "env" in build:
+            p += _check_str_map(f"{where}.build.env", build["env"])
+        if "build_args" in build:
+            p += _check_str_map(f"{where}.build.build_args", build["build_args"])
+        if "native_command" in build and not isinstance(build["native_command"], str):
+            p.append(f"{where}.build.native_command: 必须是字符串")
         if build_enabled:
-            if method == "none":
+            if method == "none" or lang == "none":
                 p.append(f"{where}.build.method: build.enabled=true 时必须指定 method（native/dockerfile/custom）")
-            if method == "native" and lang in {"none", None}:
-                p.append(f"{where}.build: method=native 需要具体 language")
-            if method == "custom" and not build.get("script"):
-                p.append(f"{where}.build.script: method=custom 时必须提供适配器脚本路径")
-            if method == "dockerfile" and not is_safe_relpath(build.get("workdir", ".")):
-                p.append(f"{where}.build.workdir: 非法相对路径 {build.get('workdir')!r}")
+            if method == "custom":
+                if not isinstance(build.get("script"), str) or not is_safe_relpath(build.get("script")):
+                    p.append(f"{where}.build.script: method=custom 时必须提供合法相对路径的适配器脚本")
+            d_cfg = proj.get("docker") if isinstance(proj.get("docker"), dict) else {}
+            if method == "dockerfile" and not d_cfg.get("enabled"):
+                p.append(f"{where}.build.method: method=dockerfile 时 docker.enabled 必须为 true（否则不产出任何产物）")
             if lang == "go" and method == "native":
                 if not build.get("package"):
                     p.append(f"{where}.build.package: Go 原生构建必须显式指定入口包"
@@ -255,19 +324,47 @@ def validate_project(where, proj, defaults) -> list:
             except UbError as e:
                 p.append(f"{where}.build.targets: {e}")
         p += _check_keys(f"{where}.build.test", build.get("test", {}), TEST_KEYS)
+        tst = build.get("test", {})
+        if isinstance(tst, dict):
+            for tk in ("enabled", "required"):
+                if tk in tst and not _is_bool(tst[tk]):
+                    p.append(f"{where}.build.test.{tk}: 必须是布尔值")
+            if "command" in tst and not isinstance(tst["command"], str):
+                p.append(f"{where}.build.test.command: 必须是字符串")
+        else:
+            p.append(f"{where}.build.test: 必须是对象")
         assets = build.get("assets", [])
         if not isinstance(assets, list):
             p.append(f"{where}.build.assets: 必须是数组")
         else:
             for j, a in enumerate(assets):
                 p += _check_keys(f"{where}.build.assets[{j}]", a, {"run", "workdir", "shell"})
-                if isinstance(a, dict) and not a.get("run"):
-                    p.append(f"{where}.build.assets[{j}].run: 必填")
+                if isinstance(a, dict):
+                    if not isinstance(a.get("run"), str) or not a.get("run"):
+                        p.append(f"{where}.build.assets[{j}].run: 必填非空字符串")
+                    if "workdir" in a and not is_safe_relpath(a["workdir"]):
+                        p.append(f"{where}.build.assets[{j}].workdir: 非法相对路径 {a.get('workdir')!r}")
+                    if "shell" in a and a["shell"] not in {"bash", "sh"}:
+                        p.append(f"{where}.build.assets[{j}].shell: 只支持 bash 或 sh")
 
         # 能力一致性：这是多语言扩展的关键约束
         cross = build.get("cross_compile", True)
         targets = build.get("targets") or defaults.get("targets", [])
-        arches = {parse_target(t)[1] for t in targets if "/" in str(t)}
+        bt_raw = build.get("targets")
+        if bt_raw is not None:
+            if not isinstance(bt_raw, list) or not bt_raw or any(not isinstance(t, str) for t in bt_raw):
+                p.append(f"{where}.build.targets: 必须是非空字符串数组（不能是字符串或空数组）")
+                targets = defaults.get("targets", [])
+            else:
+                if len(set(bt_raw)) != len(bt_raw):
+                    p.append(f"{where}.build.targets: 存在重复目标")
+                targets = bt_raw
+        arches = set()
+        for t in targets:
+            try:
+                arches.add(parse_target(t)[1])
+            except UbError:
+                pass
         if lang in NO_CROSS_COMPILE and cross and len(arches) > 1:
             p.append(f"{where}.build.cross_compile: {lang} 无法交叉编译出多架构产物，"
                      f"声明 cross_compile=true 但 targets 含 {sorted(arches)}；"
@@ -278,24 +375,45 @@ def validate_project(where, proj, defaults) -> list:
 
     # ---- docker ----
     docker = proj.get("docker", {})
+    if not isinstance(docker, dict):
+        p.append(f"{where}.docker: 必须是对象")
+        docker = {}
     p += _check_keys(f"{where}.docker", docker, DOCKER_KEYS)
-    if isinstance(docker, dict) and docker.get("enabled"):
+    for dk in ("enabled", "provenance", "native_per_arch"):
+        if dk in docker and not _is_bool(docker[dk]):
+            p.append(f"{where}.docker.{dk}: 必须是布尔值")
+    if "build_args" in docker:
+        p += _check_str_map(f"{where}.docker.build_args", docker["build_args"])
+    if "base_image" in docker and (not isinstance(docker["base_image"], str) or not docker["base_image"]):
+        p.append(f"{where}.docker.base_image: 必须是非空字符串（Alpine 兼容基础镜像）")
+    if docker.get("enabled") is True:
         strat = docker.get("strategy")
-        if strat not in STRATEGIES:
+        if not isinstance(strat, str) or strat not in STRATEGIES:
             p.append(f"{where}.docker.strategy: 启用镜像时必填且必须是 {sorted(STRATEGIES)} 之一")
+        if strat == "generated" and build.get("language") != "go":
+            p.append(f"{where}.docker.strategy: strategy=generated 目前只支持 Go 模板（收到 {build.get('language')!r}）")
         img = docker.get("image")
         if not img:
             p.append(f"{where}.docker.image: 启用镜像时必须提供 GHCR 镜像名")
         else:
             probe = str(img).replace("{owner}", "owner")
-            if not IMAGE_RE.match(probe):
+            if not IMAGE_RE.match(probe) or "//" in probe or probe.endswith("/") or "/../" in probe:
                 p.append(f"{where}.docker.image: 必须是 ghcr.io/<owner>/<name> 形式（可用 {{owner}} 占位）：{img!r}")
         if strat in {"upstream", "custom"} and not docker.get("dockerfile"):
             p.append(f"{where}.docker.dockerfile: strategy={strat} 时必须指定 Dockerfile 路径")
         for key in ("dockerfile", "context"):
-            if docker.get(key) and not is_safe_relpath(docker[key]):
+            if docker.get(key) is not None and not is_safe_relpath(docker[key]):
                 p.append(f"{where}.docker.{key}: 非法相对路径 {docker[key]!r}（禁止绝对路径与 ..）")
-        dt = docker.get("targets") or docker.get("platforms") or []
+        dt = docker.get("targets")
+        if dt is None:
+            dt = docker.get("platforms")
+        if dt is None:
+            dt = defaults.get("targets", [])
+        if not isinstance(dt, list) or not dt or any(not isinstance(t, str) for t in dt):
+            p.append(f"{where}.docker.targets: 必须是非空字符串数组")
+            dt = []
+        elif len(set(dt)) != len(dt):
+            p.append(f"{where}.docker.targets: 存在重复目标")
         for t in dt:
             try:
                 os_, _ = parse_target(t)
@@ -303,37 +421,74 @@ def validate_project(where, proj, defaults) -> list:
                     p.append(f"{where}.docker.targets: 镜像只能是 linux 平台，收到 {t!r}")
             except UbError as e:
                 p.append(f"{where}.docker.targets: {e}")
-        for k in ("native_per_arch", "provenance"):
-            if k in docker and not isinstance(docker[k], bool):
-                p.append(f"{where}.docker.{k}: 必须是布尔值")
         tags = docker.get("tags")
-        if tags is not None and (not isinstance(tags, list) or not all(isinstance(x, str) and x for x in tags)):
-            p.append(f"{where}.docker.tags: 必须是非空字符串数组")
+        if tags is not None:
+            if not isinstance(tags, list) or not tags or not all(isinstance(x, str) and x for x in tags):
+                p.append(f"{where}.docker.tags: 必须是非空字符串数组")
+            else:
+                for tpl in tags:
+                    sample = tpl
+                    for var, val in (("name", proj.get("name") or "p"), ("version", "v1.2.3"),
+                                     ("sha", "0" * 40), ("short_sha", "0" * 7)):
+                        sample = sample.replace("{" + var + "}", val)
+                    if not DOCKER_TAG_RE.match(sample):
+                        p.append(f"{where}.docker.tags: 模板解析后不是合法 Docker tag：{tpl!r} -> {sample!r}")
         p += _check_keys(f"{where}.docker.smoke", docker.get("smoke", {}), SMOKE_KEYS)
         sm = docker.get("smoke", {})
         if isinstance(sm, dict):
             if "expect" in sm and not isinstance(sm["expect"], list):
                 p.append(f"{where}.docker.smoke.expect: 必须是状态码数组，例 [200] 或 [200,403]")
-            if sm.get("container_port") is not None and not isinstance(sm["container_port"], int):
-                p.append(f"{where}.docker.smoke.container_port: 必须是整数")
+            elif "expect" in sm and (not sm["expect"] or any(
+                isinstance(c, bool) or not isinstance(c, int) or not (100 <= c <= 599) for c in sm["expect"]
+            )):
+                p.append(f"{where}.docker.smoke.expect: 必须是非空合法 HTTP 状态码数组（100~599）")
+            if "container_port" in sm and (
+                isinstance(sm["container_port"], bool) or not isinstance(sm["container_port"], int)
+                or not (1 <= sm["container_port"] <= 65535)
+            ):
+                p.append(f"{where}.docker.smoke.container_port: 必须是 1~65535 的整数")
+            if "timeout" in sm and not _is_pos_int(sm["timeout"]):
+                p.append(f"{where}.docker.smoke.timeout: 必须是正整数（秒）")
+            if "command" in sm and not isinstance(sm["command"], str):
+                p.append(f"{where}.docker.smoke.command: 必须是字符串")
+            if "env" in sm:
+                p += _check_str_map(f"{where}.docker.smoke.env", sm["env"])
             if not sm.get("command"):
                 if sm.get("container_port") is None:
                     p.append(f"{where}.docker.smoke: 必须给出 container_port 或 command")
-                if not sm.get("path"):
+                elif not isinstance(sm.get("path"), str) or not sm.get("path", "").startswith("/"):
                     p.append(f"{where}.docker.smoke.path: 必须显式指定健康检查路径"
                              "（不能假设 / 返回 200）")
+        else:
+            p.append(f"{where}.docker.smoke: 必须是对象")
 
     # ---- release ----
     release = proj.get("release", {})
+    if not isinstance(release, dict):
+        p.append(f"{where}.release: 必须是对象")
+        release = {}
     p += _check_keys(f"{where}.release", release, RELEASE_KEYS | {"_note"})
-    if isinstance(release, dict) and release.get("enabled"):
+    for rk in ("enabled", "binary"):
+        if rk in release and not _is_bool(release[rk]):
+            p.append(f"{where}.release.{rk}: 必须是布尔值")
+    if release.get("enabled") is True:
         ts = release.get("tag_strategy")
-        if ts not in TAG_STRATEGIES:
+        if not isinstance(ts, str) or ts not in TAG_STRATEGIES:
             p.append(f"{where}.release.tag_strategy: 启用发布时必填且必须是 {sorted(TAG_STRATEGIES)} 之一")
         if ts == "upstream-tag" and proj.get("version_source") != "tag":
             p.append(f"{where}.release.tag_strategy: upstream-tag 需要 version_source=tag")
-        if release.get("binary") and not build_enabled:
-            p.append(f"{where}.release.binary: 二进制发布要求 build.enabled=true 且有可编译的产物")
+        if release.get("binary") is True:
+            if not build_enabled:
+                p.append(f"{where}.release.binary: 二进制发布要求 build.enabled=true 且有可编译的产物")
+            if build.get("method") in {"dockerfile", "none"}:
+                p.append(f"{where}.release.binary: method={build.get('method')} 不产出独立二进制，不能 release.binary=true")
+        rassets = release.get("assets")
+        if rassets is not None:
+            if not isinstance(rassets, list) or any(
+                not isinstance(x, str) or not re.fullmatch(r"(linux|darwin|windows)-(amd64|arm64|arm)", x)
+                for x in rassets
+            ):
+                p.append(f"{where}.release.assets: 必须是形如 linux-amd64 的目标后缀数组（不能带 /）")
     return p
 
 
@@ -367,7 +522,7 @@ def load_config(path) -> dict:
 
 
 def select_projects(cfg, which):
-    if which in (None, "all"):
+    if which is None or str(which).strip() in {"", "all"}:
         return cfg["projects"]
     names = [n.strip() for n in str(which).split(",") if n.strip()]
     out = [p for p in cfg["projects"] if p["name"] in names]
@@ -390,21 +545,52 @@ def state_path(cfg, override=None) -> Path:
 
 def load_state(path: Path) -> dict:
     if path.exists():
-        return json.loads(path.read_text(encoding="utf-8"))
+        try:
+            st = json.loads(path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as e:
+            raise UbError(f"状态文件 {path} JSON 损坏（第 {e.lineno} 行）: {e.msg}") from e
+        if not isinstance(st, dict):
+            raise UbError(f"状态文件 {path} 根节点必须是 JSON 对象")
+        if not isinstance(st.get("projects"), dict):
+            st["projects"] = {}
+        return st
     return {"version": 1, "updated_at": None, "projects": {}}
 
 
 def save_state(path: Path, st: dict):
-    st["updated_at"] = now_iso()
+    """原子写状态文件；语义内容未变化时不落盘（避免每日 sync 产生纯时间戳空提交）。"""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(st, indent=2, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8")
+    incoming = dict(st)
+    incoming.pop("updated_at", None)
+    if path.exists():
+        try:
+            old = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            old = None
+        if isinstance(old, dict):
+            old_cmp = dict(old)
+            old_ts = old_cmp.pop("updated_at", None)
+            if old_cmp == incoming:
+                st["updated_at"] = old_ts
+                return False
+    st["updated_at"] = now_iso()
+    payload = json.dumps(st, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(payload)
+        os.replace(tmp_name, path)
+    finally:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+    return True
 
 
 # --------------------------------------------------------------------------
 # GitHub API
 # --------------------------------------------------------------------------
 
-def github_get(url: str, token: str | None):
+def github_get(url: str, token: str | None, retries: int = 2):
     req = urllib.request.Request(url, headers={
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
@@ -412,14 +598,34 @@ def github_get(url: str, token: str | None):
     })
     if token:
         req.add_header("Authorization", f"Bearer {token}")
-    try:
-        with urllib.request.urlopen(req, timeout=30) as r:
-            return json.loads(r.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
-        body = e.read().decode("utf-8", "replace")[:300]
-        raise UbError(f"GitHub API {e.code} for {url}: {body}")
-    except urllib.error.URLError as e:
-        raise UbError(f"GitHub API 无法访问 {url}: {e.reason}")
+    import time
+    last_err = None
+    for attempt in range(retries + 1):
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                try:
+                    return json.loads(r.read().decode("utf-8"))
+                except json.JSONDecodeError as e:
+                    raise UbError(f"GitHub API 返回非 JSON 响应 {url}: {e}") from e
+        except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8", "replace")[:300]
+            last_err = UbError(f"GitHub API {e.code} for {url}: {body}")
+            if e.code in {403, 429, 500, 502, 503, 504} and attempt < retries:
+                retry_after = e.headers.get("Retry-After") if e.headers else None
+                try:
+                    delay = min(float(retry_after), 5.0) if retry_after else float(2 ** attempt)
+                except (TypeError, ValueError):
+                    delay = float(2 ** attempt)
+                time.sleep(max(0.5, delay))
+                continue
+            raise last_err from e
+        except (urllib.error.URLError, TimeoutError, socket.timeout) as e:
+            last_err = UbError(f"GitHub API 无法访问 {url}: {e}")
+            if attempt < retries:
+                time.sleep(1.0)
+                continue
+            raise last_err from e
+    raise last_err  # pragma: no cover
 
 
 def resolve_ref(proj: dict, token: str | None):
@@ -443,7 +649,8 @@ def resolve_ref(proj: dict, token: str | None):
 
 def _commit_sha(repo_url: str, ref: str, token: str | None) -> str:
     slug = repo_url.split("github.com/")[-1]
-    data = github_get(f"https://api.github.com/repos/{slug}/commits/{ref}", token)
+    quoted = urllib.parse.quote(str(ref), safe="/")
+    data = github_get(f"https://api.github.com/repos/{slug}/commits/{quoted}", token)
     if isinstance(data, dict) and data.get("sha"):
         return data["sha"]
     raise UbError(f"{repo_url}: 无法解析 {ref} 的 commit SHA")
@@ -463,12 +670,19 @@ def _safe_extract(tar: tarfile.TarFile, dest: Path):
             link = m.linkname
             if os.path.isabs(link) or ".." in Path(link).parts:
                 raise UbError(f"归档里有指向外部的链接: {name!r} -> {link!r}")
-    tar.extractall(dest)
+    params = inspect.signature(tar.extractall).parameters
+    if "filter" in params:
+        tar.extractall(dest, filter="data")
+    else:  # pragma: no cover - 旧版 Python 兜底（上面已做路径与链接预检）
+        tar.extractall(dest)
 
 
-def tree_digest(root: Path) -> tuple[str, int]:
+def tree_digest(root: Path, exclude_names=("UPSTREAM.json",)) -> tuple[str, int]:
     h = hashlib.sha256()
-    files = sorted(p for p in root.rglob("*") if p.is_file())
+    files = sorted(
+        p for p in root.rglob("*")
+        if p.is_file() and p.relative_to(root).as_posix() not in exclude_names
+    )
     for p in files:
         rel = p.relative_to(root).as_posix()
         h.update(rel.encode())
@@ -484,65 +698,100 @@ def tree_digest(root: Path) -> tuple[str, int]:
     return h.hexdigest(), len(files)
 
 
-def fetch_snapshot(proj: dict, sha: str, dest: Path, token: str | None) -> dict:
+def _swap_dir(new_dir: Path, dest: Path, backup: Path):
+    """同一文件系统内用 rename 替换目录；失败回滚 backup，若回滚本身异常则保留 backup 绝不删除。"""
+    had_old = dest.exists()
+    if had_old:
+        os.rename(dest, backup)
+    try:
+        os.rename(new_dir, dest)
+    except Exception as orig:
+        try:
+            if dest.exists():
+                shutil.rmtree(dest, ignore_errors=True)
+            if had_old and backup.exists():
+                os.rename(backup, dest)
+        except Exception as rb_err:
+            raise UbError(f"目录替换失败且回滚异常（旧数据保留在 {backup}，未删除）: {rb_err}") from orig
+        raise
+    if had_old and backup.exists():
+        shutil.rmtree(backup)
+
+
+def _cleanup_work(work: Path, backup: Path):
+    # 只有在 backup 不存在（已回滚或已正常提交清理）时才删临时目录，避免误删唯一旧数据副本
+    if not backup.exists():
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _strip_paths(root: Path, strip) -> list[str]:
+    stripped = []
+    for rel in strip:
+        target = root / rel
+        if target.is_dir() and not target.is_symlink():
+            shutil.rmtree(target)
+            stripped.append(rel)
+        elif target.exists() or target.is_symlink():
+            target.unlink()
+            stripped.append(rel)
+    return stripped
+
+
+def fetch_snapshot(proj: dict, sha: str, dest: Path, token: str | None, strip=(".git",)) -> dict:
+    """下载并完整校验到同级临时目录后，再原子替换 dest；任何失败都保留旧 dest。"""
     slug = proj["repo"].split("github.com/")[-1].removesuffix(".git")
     url = f"https://codeload.github.com/{slug}/tar.gz/{sha}"
-    tmp = dest.parent / f"{dest.name}.tar.gz"
     dest.parent.mkdir(parents=True, exist_ok=True)
-    if dest.exists():
-        shutil.rmtree(dest)
-    if tmp.exists():
-        tmp.unlink()
-
-    req = urllib.request.Request(url, headers={"User-Agent": "upstream-builder"})
-    if token:
-        req.add_header("Authorization", f"Bearer {token}")
+    work = Path(tempfile.mkdtemp(prefix=f".{dest.name}.dl-", dir=str(dest.parent)))
     try:
-        with urllib.request.urlopen(req, timeout=180) as r, tmp.open("wb") as f:
-            shutil.copyfileobj(r, f)
-    except urllib.error.HTTPError as e:
-        raise UbError(f"下载源码失败 {url}: HTTP {e.code}")
-    except urllib.error.URLError as e:
-        raise UbError(f"下载源码失败 {url}: {e.reason}")
+        tmp = work / "archive.tar.gz"
+        req = urllib.request.Request(url, headers={"User-Agent": "upstream-builder"})
+        if token:
+            req.add_header("Authorization", f"Bearer {token}")
+        try:
+            with urllib.request.urlopen(req, timeout=180) as r, tmp.open("wb") as f:
+                shutil.copyfileobj(r, f)
+        except urllib.error.HTTPError as e:
+            raise UbError(f"下载源码失败 {url}: HTTP {e.code}") from e
+        except (urllib.error.URLError, TimeoutError, socket.timeout) as e:
+            raise UbError(f"下载源码失败 {url}: {e}") from e
 
-    size = tmp.stat().st_size
-    if size < 512:
-        raise UbError(f"归档异常（{size} 字节），拒绝使用: {url}")
+        size = tmp.stat().st_size
+        if size < 512:
+            raise UbError(f"归档异常（{size} 字节），拒绝使用: {url}")
 
-    staging = dest.parent / f"{dest.name}.staging"
-    if staging.exists():
-        shutil.rmtree(staging)
-    staging.mkdir(parents=True)
-    with tarfile.open(tmp, "r:gz") as tar:
-        _safe_extract(tar, staging)
-    tmp.unlink()
+        staging = work / "staging"
+        staging.mkdir(parents=True)
+        try:
+            with tarfile.open(tmp, "r:gz") as tar:
+                _safe_extract(tar, staging)
+        except (tarfile.TarError, EOFError) as e:
+            raise UbError(f"源码归档解压失败 {url}: {e}") from e
 
-    tops = [d for d in staging.iterdir()]
-    if len(tops) != 1 or not tops[0].is_dir():
-        raise UbError(f"归档结构异常：顶层应有且仅有一个目录，实际 {[t.name for t in tops]}")
-    root = tops[0]
+        tops = [d for d in staging.iterdir()]
+        if len(tops) != 1 or not tops[0].is_dir():
+            raise UbError(f"归档结构异常：顶层应有且仅有一个目录，实际 {[t.name for t in tops]}")
+        root = tops[0]
+        stripped = _strip_paths(root, strip)
 
-    # 上游是外部输入：剔除 .git（tarball 一般没有，防御性处理）
-    gitdir = root / ".git"
-    if gitdir.exists():
-        shutil.rmtree(gitdir)
+        digest, nfiles = tree_digest(root)
+        if nfiles == 0:
+            raise UbError("源码快照为空，拒绝使用")
 
-    digest, nfiles = tree_digest(root)
-    if nfiles == 0:
-        raise UbError("源码快照为空，拒绝使用")
-
-    shutil.move(str(root), str(dest))
-    shutil.rmtree(staging, ignore_errors=True)
-
-    return {
-        "project": proj["name"],
-        "repo": proj["repo"],
-        "sha": sha,
-        "archive_bytes": size,
-        "tree_sha256": digest,
-        "file_count": nfiles,
-        "fetched_at": now_iso(),
-    }
+        info = {
+            "project": proj["name"],
+            "repo": proj["repo"],
+            "sha": sha,
+            "archive_bytes": size,
+            "tree_sha256": digest,
+            "file_count": nfiles,
+            "fetched_at": now_iso(),
+            "stripped": stripped,
+        }
+        _swap_dir(root, dest, work / "backup")
+        return info
+    finally:
+        _cleanup_work(work, work / "backup")
 
 
 # --------------------------------------------------------------------------
@@ -561,67 +810,63 @@ def materialize_snapshot(proj, sha, version, dest: Path, token, dry_run=False, s
     old = {}
     if up.exists():
         try:
-            old = json.loads(up.read_text(encoding="utf-8"))
+            loaded = json.loads(up.read_text(encoding="utf-8"))
+            old = loaded if isinstance(loaded, dict) else {}
         except (OSError, json.JSONDecodeError):
             old = {}
     if old.get("sha") == sha and dest.is_dir():
-        return {"project": proj["name"], "dest": str(dest), "sha": sha, "changed": False,
-                "reason": "sha-unchanged", "tree_sha256": old.get("tree_sha256"),
-                "file_count": old.get("file_count"), "version": old.get("version")}
+        digest, nfiles = tree_digest(dest)
+        if digest == old.get("tree_sha256"):
+            meta_changed = (old.get("version") != version or old.get("ref") != proj.get("ref"))
+            if meta_changed and not dry_run:
+                old["version"] = version
+                old["ref"] = proj.get("ref")
+                fd, tmp_name = tempfile.mkstemp(prefix=".upmeta-", dir=str(dest))
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8") as f:
+                        json.dump(old, f, indent=2, sort_keys=True, ensure_ascii=False)
+                        f.write("\n")
+                    os.replace(tmp_name, up)
+                finally:
+                    if os.path.exists(tmp_name):
+                        os.unlink(tmp_name)
+            return {"project": proj["name"], "dest": str(dest), "sha": sha,
+                    "changed": bool(meta_changed), "reason": "meta-updated" if meta_changed else "sha-unchanged",
+                    "tree_sha256": digest, "file_count": nfiles, "version": version,
+                    "stripped": old.get("stripped", [])}
 
-    work = Path(tempfile.mkdtemp(prefix="ub-snap-"))
+    # 临时目录建在 dest 同级目录：保证与 dest 在同一文件系统，rename 原子且不会跨 fs 退化成 copytree
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix=f".{dest.name}.ub-snap-", dir=str(dest.parent)))
     try:
         snap = work / "snap"
-        info = fetch_snapshot(proj, sha, snap, token)
-
-        stripped = []
-        for rel in strip:
-            target = snap / rel
-            if target.is_dir():
-                shutil.rmtree(target)
-                stripped.append(rel)
-            elif target.exists():
-                target.unlink()
-                stripped.append(rel)
+        ordered_strip = tuple(dict.fromkeys(list(strip) + [".git"]))
+        info = fetch_snapshot(proj, sha, snap, token, strip=ordered_strip)
+        stripped = [s for s in info.pop("stripped", []) if s != ".git"]
 
         info.update({
             "project": proj["name"],
             "version": version,
             "ref": proj.get("ref"),
             "stripped": stripped,
-            "note": "上游源码归档的快照（等于上游 tar.gz 的内容，不是上游 git 跟踪文件的子集）。"
-                    "上游 .github/ 已剔除，避免其 workflow 在本仓库被执行。",
+            "note": "上游 tar.gz 源码快照（剔除 .git 与 stripped 列出的目录，如 .github/ 以防上游 workflow 在本仓库执行；"
+                    "tree_sha256 与 file_count 统计剥离后的文件树，不含 UPSTREAM.json 本身）。",
         })
         if dry_run:
             return {"project": proj["name"], "dest": str(dest), "sha": sha, "changed": True,
                     "reason": "would-update", "tree_sha256": info.get("tree_sha256"),
-                    "file_count": info.get("file_count"), "version": version}
+                    "file_count": info.get("file_count"), "version": version, "stripped": stripped}
 
         (snap / "UPSTREAM.json").write_text(
             json.dumps(info, indent=2, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8")
 
-        # 原子替换：先备份旧快照，移动成功后才删；失败则回滚，保证不会只剩半个目录
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        backup = None
-        if dest.exists():
-            backup = dest.with_name(dest.name + ".ub-old")
-            if backup.exists():
-                shutil.rmtree(backup)
-            shutil.move(str(dest), str(backup))
-        try:
-            shutil.move(str(snap), str(dest))
-        except Exception:
-            if backup and backup.exists():
-                shutil.move(str(backup), str(dest))
-            raise
-        if backup and backup.exists():
-            shutil.rmtree(backup)
+        _swap_dir(snap, dest, work / "backup")
         return {"project": proj["name"], "dest": str(dest), "sha": sha, "changed": True,
                 "reason": "updated", "tree_sha256": info.get("tree_sha256"),
                 "file_count": info.get("file_count"), "version": version,
                 "stripped": stripped}
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        _cleanup_work(work, work / "backup")
 
 
 def _upstream_dir(cfg) -> Path:
@@ -656,11 +901,22 @@ def cmd_sync_source(args):
     sha = args.sha
     if not sha:
         st = load_state(state_path(cfg, args.state))
-        sha = st["projects"].get(proj["name"], {}).get("resolved_sha")
+        rec0 = st["projects"].get(proj["name"], {})
+        sha = rec0.get("resolved_sha")
+        rec_version = rec0.get("resolved_version")
+    else:
+        rec_version = None
     if not sha:
         die(f"{proj['name']}: 没有目标 SHA，请用 --sha 指定或先跑 plan")
-    version = args.version or (sha[:7])
+    version = args.version or rec_version or sha[:7]
     info = materialize_snapshot(proj, sha, version, dest, token, dry_run=args.dry_run)
+    if not args.dry_run and not args.dest:
+        sp = state_path(cfg, args.state)
+        st = load_state(sp)
+        rec = st["projects"].setdefault(proj["name"], {})
+        rec.update({"last_synced_sha": sha, "last_synced_at": now_iso(),
+                    "resolved_sha": sha, "resolved_version": version})
+        save_state(sp, st)
     print(json.dumps(info, indent=2, ensure_ascii=False))
     return 0
 
@@ -669,24 +925,39 @@ def cmd_sync_source_all(args):
     """把 pins 里所有项目的快照同步到 upstream/<name>/（sync.yml 用）。"""
     cfg = load_config(args.config)
     pins = json.loads(args.pins) if args.pins else {}
+    if not isinstance(pins, dict):
+        raise UbError("--pins 必须是 JSON 对象")
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
-    st = load_state(state_path(cfg, args.state))
+    sp = state_path(cfg, args.state)
+    st = load_state(sp)
     results = []
     for proj in select_projects(cfg, args.project):
         name = proj["name"]
         sha, version = _pin_sha(pins, name)
         if not sha:
             rec = st["projects"].get(name, {})
-            sha = rec.get("resolved_sha")
-            version = version or rec.get("resolved_version")
+            sha = rec.get("resolved_sha") or rec.get("last_synced_sha")
+            if not version and rec.get("resolved_sha") == sha:
+                version = rec.get("resolved_version")
         if not sha:
             print(f"skip {name}: 没有 SHA", file=sys.stderr)
             continue
         dest = _upstream_dir(cfg) / name
-        info = materialize_snapshot(proj, sha, version or sha[:7], dest, token, dry_run=args.dry_run)
+        version = version or sha[:7]
+        info = materialize_snapshot(proj, sha, version, dest, token, dry_run=args.dry_run)
+        if not args.dry_run:
+            rec = st["projects"].setdefault(name, {})
+            # 只有快照真正发生同步/对齐时才刷新 last_synced_*，无变化时不产生纯时间戳提交
+            if rec.get("last_synced_sha") != sha or info["changed"]:
+                rec["last_synced_at"] = now_iso()
+            rec["last_synced_sha"] = sha
+            rec["resolved_sha"] = sha
+            rec["resolved_version"] = version
         flag = "SYNC " if info["changed"] else "keep "
         print(f"{flag}{name:<26} {sha[:12]}  {info['reason']}", file=sys.stderr)
         results.append(info)
+    if not args.dry_run:
+        save_state(sp, st)
     return _emit_sync_summary(results, args.github_output)
 
 
@@ -698,10 +969,13 @@ def cmd_validate(args):
 
 
 def _project_targets(proj, defaults, key="build"):
+    raw = None
     if key == "docker":
         d = proj.get("docker", {})
-        return d.get("targets") or d.get("platforms") or defaults.get("targets", [])
-    return proj.get("build", {}).get("targets") or defaults.get("targets", [])
+        raw = d.get("targets") or d.get("platforms")
+    else:
+        raw = (proj.get("build") or {}).get("targets")
+    return list(dict.fromkeys(raw or defaults.get("targets", [])))
 
 
 def _needs_build(proj, rec, sha, force):
@@ -713,11 +987,14 @@ def _needs_build(proj, rec, sha, force):
     last = rec.get("last_build_attempt_at")
     if hours and last:
         try:
-            prev = datetime.strptime(last, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+            if isinstance(last, str):
+                prev = datetime.strptime(last, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+            else:
+                raise ValueError("non-string timestamp")
             elapsed = (datetime.now(timezone.utc) - prev).total_seconds() / 3600.0
-            if elapsed < float(hours):
+            if 0 <= elapsed < float(hours):
                 return False, f"throttled({elapsed:.1f}h<{hours}h)"
-        except ValueError:
+        except (ValueError, TypeError):
             pass
     return True, "sha-changed"
 
@@ -729,7 +1006,14 @@ def runner_for(arch, defaults):
     return (defaults.get("runners") or DEFAULT_RUNNERS).get(arch) or DEFAULT_RUNNERS.get(arch, "ubuntu-latest")
 
 
-def expand_entries(proj, defaults, entry):
+def _smoke_arch_for(dtargets, fallback_arch="amd64"):
+    arches = [parse_target(t)[1] for t in dtargets]
+    if "amd64" in arches:
+        return "amd64"
+    return arches[0] if arches else fallback_arch
+
+
+def expand_entries(proj, defaults, entry, override_targets=None):
     """把一个项目展开成构建矩阵条目。
 
     两个独立关注点，不能混为一谈：
@@ -745,53 +1029,80 @@ def expand_entries(proj, defaults, entry):
     build = proj.get("build") or {}
     docker_cfg = proj.get("docker") or {}
     cross = build.get("cross_compile", True)
-    build_targets = list(_project_targets(proj, defaults, "build"))
+    build_enabled = bool(build.get("enabled", bool(build))) and build.get("method") != "dockerfile"
+    # method=dockerfile 时二进制编译在 Dockerfile 内完成，不产生独立二进制目标
+    effective_build = list(_project_targets(proj, defaults, "build")) if build_enabled else []
     docker_targets = list(_project_targets(proj, defaults, "docker")) if entry["docker"] else []
     docker_native = bool(docker_cfg.get("native_per_arch")) and entry["docker"]
 
     def mk(suffix, runner, targets, dtargets, per_arch, qemu):
+        bt_list = list(dict.fromkeys(targets))
+        dt_list = list(dict.fromkeys(dtargets))
+        smoke_arch = _smoke_arch_for(dt_list)
         return dict(entry=f"{entry['name']}{suffix}", name=entry["name"], sha=entry["sha"],
                     version=entry["version"], language=entry["language"], method=entry["method"],
-                    docker=entry["docker"], release=entry["release"], runner=runner,
+                    docker=bool(entry["docker"] and dt_list), release=entry["release"], runner=runner,
                     native_per_arch=per_arch, needs_qemu=qemu,
-                    targets=" ".join(targets), docker_targets=" ".join(dtargets))
+                    targets=" ".join(bt_list), docker_targets=" ".join(dt_list),
+                    smoke_arch=smoke_arch)
 
-    # ---- 情况 1：单一 entry（amd64 runner 通吃） ----
-    if not docker_native and (cross or len(set(build_targets + docker_targets)) <= 1):
-        qemu = bool(docker_targets) and len(docker_targets) > 1
-        return [mk("", runner_for("amd64", defaults), build_targets, docker_targets, False, qemu)]
+    # ---- 手动 targets 覆盖：合并为单 entry，且发布期望平台与之一致 ----
+    if override_targets:
+        ov = list(dict.fromkeys(override_targets))
+        for t in ov:
+            parse_target(t)
+        dt_ov = [t for t in ov if parse_target(t)[0] == "linux"] if entry["docker"] else []
+        bt_ov = ov if build_enabled else []
+        pool = dt_ov + [t for t in bt_ov if t not in dt_ov]
+        pool_arches = [parse_target(t)[1] for t in pool]
+        runner_arch = "amd64" if ("amd64" in pool_arches or cross) else pool_arches[0]
+        qemu = bool(dt_ov) and any(parse_target(t)[1] != runner_arch for t in dt_ov)
+        return [mk("", runner_for(runner_arch, defaults), bt_ov, dt_ov, False, qemu)]
+
+    # ---- 情况 1：单一 entry（amd64 交叉编译，或单架构原生 runner） ----
+    all_arches = {parse_target(t)[1] for t in effective_build + docker_targets}
+    if not docker_native and (cross or len(all_arches) <= 1):
+        if cross or not all_arches:
+            runner_arch = "amd64"
+        else:
+            runner_arch = next(iter(all_arches))
+        qemu = bool(docker_targets) and any(
+            parse_target(t)[1] != runner_arch for t in docker_targets
+        )
+        return [mk("", runner_for(runner_arch, defaults), effective_build, docker_targets, False, qemu)]
 
     # ---- 情况 2：按架构拆分到原生 runner ----
     out = []
     if docker_native:
-        # 能交叉编译时，不出镜像的额外目标挂到 amd64 entry；否则它们各占一个 entry
-        extra = [t for t in build_targets if t not in docker_targets]
-
-        def extra_for(arch):
-            return list(extra) if (cross and arch == "amd64") else []
-
+        extra = [t for t in effective_build if t not in docker_targets]
         for t in docker_targets:
             arch = parse_target(t)[1]
+            t_list = [t] if (build_enabled and t in effective_build) else []
             out.append(mk(f"-{arch}", runner_for(arch, defaults),
-                          [t] + extra_for(arch), [t], True, False))
-        if not cross:
+                          t_list, [t], True, False))
+        if cross and extra and out:
+            # 可交叉编译的额外目标挂到 amd64 entry；没有 amd64 entry 时挂到第一个 entry，避免静默丢失
+            idx = next((i for i, e in enumerate(out) if e["docker_targets"] == "linux/amd64"), 0)
+            merged = (out[idx]["targets"] + " " + " ".join(extra)).split()
+            out[idx]["targets"] = " ".join(dict.fromkeys(merged))
+        elif not cross:
             for t in extra:
-                arch = parse_target(t)[1]
-                out.append(mk(f"-{arch}-bin", runner_for(arch, defaults), [t], [], True, False))
-        # 交叉编译但不走镜像的额外目标已经挂在 amd64 entry 上了
-        if cross and not docker_targets:
-            out.append(mk("", runner_for("amd64", defaults), build_targets, [], False, False))
+                os_, arch = parse_target(t)
+                out.append(mk(f"-{os_}-{arch}-bin", runner_for(arch, defaults), [t], [], True, False))
+        if not out and (effective_build or docker_targets):
+            arch = parse_target((effective_build or docker_targets)[0])[1]
+            out.append(mk("", runner_for(arch, defaults), effective_build, [], False, False))
         return out
 
     # ---- 情况 3：不能交叉编译、镜像走 QEMU（或没有镜像） ----
     seen = []
-    for t in build_targets + docker_targets:
+    for t in effective_build + docker_targets:
         if t not in seen:
             seen.append(t)
     for t in seen:
-        arch = parse_target(t)[1]
-        out.append(mk(f"-{arch}", runner_for(arch, defaults),
-                      [t] if t in build_targets else [],
+        os_, arch = parse_target(t)
+        out.append(mk(f"-{os_}-{arch}", runner_for(arch, defaults),
+                      [t] if t in effective_build else [],
                       [t] if t in docker_targets else [], True, False))
     return out
 
@@ -800,20 +1111,31 @@ def cmd_plan(args):
     cfg = load_config(args.config)
     sp = state_path(cfg, args.state)
     st = load_state(sp)
-    pins = json.loads(args.pins) if args.pins else {}
+    try:
+        pins = json.loads(args.pins) if args.pins else {}
+    except json.JSONDecodeError as e:
+        raise UbError(f"--pins 不是合法 JSON: {e}") from e
+    if not isinstance(pins, dict):
+        raise UbError("--pins 必须是 JSON 对象")
+    override_targets = None
+    if getattr(args, "targets", None):
+        override_targets = [t for t in re.split(r"[,\s]+", args.targets.strip()) if t]
+        if not override_targets:
+            override_targets = None
+    owner = (getattr(args, "owner", None) or os.environ.get("GITHUB_REPOSITORY_OWNER") or "owner")
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
     defaults = cfg.get("defaults", {})
 
     include, summary = [], []
+    manifest_projects = {}
     for proj in select_projects(cfg, args.project):
         name = proj["name"]
         rec = st["projects"].setdefault(name, {})
         if name in pins and pins[name]:
-            sha = pins[name]
-            version = rec.get("resolved_version") or (sha[:7])
-            if isinstance(pins[name], dict):
-                sha = pins[name]["sha"]
-                version = pins[name].get("version") or sha[:7]
+            sha, pver = _pin_sha(pins, name)
+            if not isinstance(sha, str) or not sha:
+                raise UbError(f"{name}: pins 里的 sha 必须是非空字符串")
+            version = pver or sha[:7]
         else:
             sha, version = resolve_ref(proj, token)
 
@@ -821,32 +1143,76 @@ def cmd_plan(args):
         # 不能重新按节流规则判一遍，否则会出现「sync 决定构建、build 却把它节流掉」
         # 这种静默丢任务的情况。
         pinned = name in pins and bool(pins[name])
-        prev = rec.get("last_synced_sha")
+        prev_synced = rec.get("last_synced_sha")
         rec.update({
             "repo": proj["repo"],
             "ref": proj.get("ref"),
             "resolved_sha": sha,
             "resolved_version": version,
-            "last_synced_sha": sha,
-            "last_synced_at": now_iso(),
         })
         need, reason = _needs_build(proj, rec, sha, args.force or pinned)
         if pinned and reason == "force":
             reason = "pinned"
         rec["last_decision"] = reason
         summary.append({"name": name, "sha": sha[:12], "version": version,
-                        "changed": prev != sha, "build": need, "reason": reason})
+                        "changed": prev_synced != sha, "build": need, "reason": reason})
         if need:
             base = {
                 "name": name,
                 "sha": sha,
                 "version": version,
-                "language": proj.get("build", {}).get("language", "none"),
-                "method": proj.get("build", {}).get("method", "none"),
+                "language": (proj.get("build") or {}).get("language", "none"),
+                "method": (proj.get("build") or {}).get("method", "none"),
                 "docker": bool(proj.get("docker", {}).get("enabled")),
                 "release": bool(proj.get("release", {}).get("enabled")),
             }
-            include.extend(expand_entries(proj, defaults, base))
+            entries = expand_entries(proj, defaults, base, override_targets=override_targets)
+            if not entries:
+                raise UbError(f"{name}: 矩阵展开为空，拒绝静默跳过已判定需要构建的项目")
+            include.extend(entries)
+
+            docker_cfg = proj.get("docker") or {}
+            release_cfg = proj.get("release") or {}
+            push_tag, promote_tags = resolve_tags(proj, version, sha)
+            full_dt = _project_targets(proj, defaults, "docker") if base["docker"] else []
+            entry_dts = set()
+            for e in entries:
+                entry_dts.update(e["docker_targets"].split())
+            expected_dt = [t for t in full_dt if t in entry_dts] if base["docker"] else []
+            narrowed = override_targets is not None and expected_dt != full_dt
+            if narrowed:
+                suffix = hashlib.sha256(",".join(override_targets or []).encode()).hexdigest()[:8]
+                push_tag = f"sha-{sha[:7]}-ov-{suffix}"
+                promote_tags = []  # 手动缩窄架构只推隔离的 sha 标签，不移动 latest/版本标签
+            image = (docker_cfg.get("image") or "").replace("{owner}", owner).lower()
+            manifest_projects[name] = {
+                "name": name,
+                "repo": proj["repo"],
+                "sha": sha,
+                "version": version,
+                "language": base["language"],
+                "method": base["method"],
+                "image": image if base["docker"] else "",
+                "docker": base["docker"],
+                "release": bool(release_cfg.get("enabled")),
+                "release_binary": bool(release_cfg.get("enabled") and release_cfg.get("binary")),
+                "push_tag": push_tag,
+                "promote_tags": promote_tags,
+                "docker_targets": expected_dt,
+                "narrowed": narrowed,
+                "release_tag": release_tag(proj, version),
+                "release_tag_strategy": release_cfg.get("tag_strategy", "sha"),
+                "release_assets": release_cfg.get("assets") or [],
+                "expected_entries": [
+                    {
+                        "entry": e["entry"],
+                        "docker": e["docker"],
+                        "docker_targets": e["docker_targets"].split(),
+                        "targets": e["targets"].split(),
+                    }
+                    for e in entries
+                ],
+            }
 
     save_state(sp, st)
     matrix = {"include": include}
@@ -854,6 +1220,13 @@ def cmd_plan(args):
     has_release = any(e["release"] for e in include)
     payload = {"has_work": bool(include), "has_release": has_release,
                "matrix": matrix, "summary": summary}
+
+    manifest_out = getattr(args, "manifest_out", None)
+    if manifest_out:
+        mpath = Path(manifest_out)
+        mpath.parent.mkdir(parents=True, exist_ok=True)
+        mpath.write_text(json.dumps({"version": 1, "projects": manifest_projects},
+                                    indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
     for row in summary:
         flag = "BUILD" if row["build"] else "skip "
@@ -866,8 +1239,10 @@ def cmd_plan(args):
                 f.write(f"has_work={'true' if include else 'false'}\n")
                 f.write(f"has_release={'true' if has_release else 'false'}\n")
                 f.write("matrix=" + json.dumps(matrix) + "\n")
-                f.write("projects=" + ",".join(e["name"] for e in include) + "\n")
+                uniq_names = list(dict.fromkeys(e["name"] for e in include))
+                f.write("projects=" + ",".join(uniq_names) + "\n")
                 pins = {e["name"]: {"sha": e["sha"], "version": e["version"]} for e in include}
+                pins = {name: pins[name] for name in uniq_names if name in pins}
                 f.write("pins=" + json.dumps(pins, separators=(",", ":")) + "\n")
     else:
         print(json.dumps(payload, indent=2, ensure_ascii=False))
@@ -902,11 +1277,24 @@ def cmd_env(args):
 
     bt = _project_targets(proj, defaults, "build")
     dt = _project_targets(proj, defaults, "docker")
-    smoke_arch = "amd64"
-    for t in dt:
-        if t == "linux/amd64":
-            smoke_arch = "amd64"
-            break
+    smoke_arch = _smoke_arch_for(dt)
+
+    # docker.build_args 与旧字段 build.build_args 合并（docker 优先），支持占位符替换。
+    # 默认补 APP_VERSION / VERSION：上游 Dockerfile 普遍用二者之一给二进制注入版本号，
+    # 不传时镜像里 appVersion 会是默认 dev。
+    merged_args = {}
+    for src_map in (build.get("build_args") or {}, docker.get("build_args") or {}):
+        for k, v in src_map.items():
+            merged_args[str(k)] = v
+    merged_args.setdefault("APP_VERSION", "{version}")
+    merged_args.setdefault("VERSION", "{version}")
+    subs_ba = {"version": str(version), "short_sha": sha[:7], "sha": sha, "name": proj["name"]}
+    clean_args = {}
+    for k, v in merged_args.items():
+        s = str(v)
+        for tok, val in subs_ba.items():
+            s = s.replace("{" + tok + "}", val)
+        clean_args[k] = s
 
     kv = {
         "UB_NAME": proj["name"],
@@ -934,11 +1322,14 @@ def cmd_env(args):
         "UB_TEST_COMMAND": (build.get("test") or {}).get("command", ""),
         "UB_ASSETS_JSON": json.dumps(build.get("assets", []), separators=(",", ":")),
         "UB_ENV_JSON": json.dumps(build.get("env", {}), separators=(",", ":")),
-        "UB_BUILD_ARGS_JSON": json.dumps(build.get("build_args", {}), separators=(",", ":")),
+        "UB_BUILD_ARGS_JSON": json.dumps(clean_args, separators=(",", ":")),
+        "UB_NATIVE_COMMAND": build.get("native_command", "") or "",
+        "UB_BUILD_SCRIPT": build.get("script", "") or "",
         "UB_DOCKER_ENABLED": "true" if docker.get("enabled") else "false",
         "UB_DOCKER_STRATEGY": docker.get("strategy", ""),
         "UB_DOCKERFILE": docker.get("dockerfile", ""),
         "UB_DOCKER_CONTEXT": docker.get("context", "."),
+        "UB_BASE_IMAGE": docker.get("base_image", "") or "",
         "UB_DOCKER_TARGETS": " ".join(dt),
         "UB_DOCKER_PROVENANCE": "true" if docker.get("provenance") else "false",
         "UB_DOCKER_NATIVE_PER_ARCH": "true" if docker.get("native_per_arch") else "false",
@@ -951,6 +1342,7 @@ def cmd_env(args):
         "UB_SMOKE_EXPECT": ",".join(str(x) for x in smoke.get("expect", [])),
         "UB_SMOKE_TIMEOUT": smoke.get("timeout", 60),
         "UB_SMOKE_COMMAND": smoke.get("command", ""),
+        "UB_SMOKE_ENV_JSON": json.dumps(smoke.get("env", {}) or {}, separators=(",", ":")),
         "UB_SMOKE_ARCH": smoke_arch,
         "UB_RELEASE_ENABLED": "true" if release.get("enabled") else "false",
         "UB_RELEASE_BINARY": "true" if (release.get("enabled") and release.get("binary")) else "false",
@@ -971,9 +1363,16 @@ def cmd_env(args):
     if args.format == "json":
         print(json.dumps(kv, indent=2, ensure_ascii=False))
     elif args.format == "github-env":
-        # 写 $GITHUB_ENV 用：KEY=value，值必须是原样（不做引号处理）
+        # 写 $GITHUB_ENV 用：单行 KEY=value；含换行的值用 GitHub 官方 heredoc 分隔符格式，避免裸行污染 env
         for k, v in kv.items():
-            print(f"{k}={v}")
+            s = str(v)
+            if "\n" in s or "\r" in s:
+                delim = f"UB_ENV_EOF_{hashlib.sha256(s.encode()).hexdigest()[:16]}"
+                while delim in s:
+                    delim += "_X"
+                print(f"{k}<<{delim}\n{s}\n{delim}")
+            else:
+                print(f"{k}={s}")
     else:
         for k, v in kv.items():
             print(f"export {k}={shell_quote(v)}")
@@ -991,7 +1390,9 @@ def resolve_tags(proj, version, sha) -> tuple[str, list]:
     """
     docker = proj.get("docker") or {}
     tpls = docker.get("tags") or ["sha-{short_sha}", "latest"]
-    subs = {"name": proj["name"], "version": str(version), "sha": sha, "short_sha": sha[:7]}
+    # Docker tag 只允许 [A-Za-z0-9_.-] 且不能以 . 或 - 开头；上游 tag 若含 '/' 等字符需清洗
+    safe_ver = re.sub(r"[^A-Za-z0-9_.-]", "-", str(version)).lstrip(".-") or "v0"
+    subs = {"name": proj["name"], "version": safe_ver, "sha": sha, "short_sha": sha[:7]}
     resolved = []
     for t in tpls:
         out = t
@@ -1032,18 +1433,20 @@ def cmd_record(args):
     st = load_state(sp)
     rec = st["projects"].setdefault(args.project, {})
     rec["build_status"] = args.status
-    rec["last_build_attempt_at"] = now_iso()
-    if args.sha:
-        rec["last_build_attempt_sha"] = args.sha
-        # 无论本次是 sync 还是手动触发的 build 解析出的 SHA，都让状态文件保持自洽
-        rec["last_synced_sha"] = args.sha
-    if args.status == "success":
+    if args.status != "skipped":
+        rec["last_build_attempt_at"] = now_iso()
         if args.sha:
+            rec["last_build_attempt_sha"] = args.sha
+    advance = getattr(args, "advance_sha", True)
+    if args.status == "success":
+        if args.sha and advance:
             rec["last_successful_build_sha"] = args.sha
-        rec["last_successful_build_at"] = now_iso()
+            rec["last_successful_build_at"] = now_iso()
         rec.pop("last_error", None)
-    else:
+    elif args.status != "skipped":
         rec["last_error"] = args.error or "unknown"
+        if args.sha and rec.get("last_successful_build_sha") == args.sha:
+            rec.pop("last_successful_build_sha", None)
     if args.image_digest:
         rec["image_digest"] = args.image_digest
     if args.image:
@@ -1071,10 +1474,257 @@ def cmd_record(args):
     if args.results_dir:
         d = Path(args.results_dir)
         d.mkdir(parents=True, exist_ok=True)
-        (d / f"{args.project}.json").write_text(
-            json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        fname = f"{args.project}--{args.entry}.json" if getattr(args, "entry", None) else f"{args.project}.json"
+        _write_json_atomic(d / fname, result)
     print(json.dumps(result, indent=2, ensure_ascii=False))
     return 0
+
+
+def _write_json_atomic(path: Path, obj):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps(obj, indent=2, ensure_ascii=False) + "\n")
+        os.replace(tmp_name, path)
+    finally:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+
+
+def _index_artifact_jsons(root: Path | None, filename):
+    found = []
+    if not root or not root.is_dir():
+        return found
+    for p in sorted(root.rglob(filename)):
+        if not p.is_file():
+            continue
+        try:
+            d = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if isinstance(d, dict):
+            found.append((p, d))
+    return found
+
+
+def cmd_record_all(args):
+    """按项目聚合所有 matrix entry 与发布证明后一次性写 state 和 build-report。
+
+    原则：
+      - 任一期望 entry 缺失或非 success，项目整体就是 failure；
+      - 期望发布镜像/二进制时，必须有来自发布 Job 的 published/released 成功元数据且 sha/tag 匹配，
+        不能把构建侧 result.json 里的期望 release_tag 或未发布构建记成已发布成功；
+      - last_successful_build_sha 只在「可推进」时更新，失败或未要求发布时不阻断下次自动重试。
+    """
+    cfg = load_config(args.config)
+    sp = state_path(cfg, args.state)
+    st = load_state(sp)
+    run_id = args.run_id or os.environ.get("UB_RUN_ID") or "local"
+    pub_expected = bool(args.publish_expected)
+
+    manifest_projects = {}
+    if args.manifest and Path(args.manifest).is_file():
+        mdoc = json.loads(Path(args.manifest).read_text(encoding="utf-8"))
+        if isinstance(mdoc, dict) and isinstance(mdoc.get("projects"), dict):
+            manifest_projects = mdoc["projects"]
+
+    res_by_key = {}
+    dup_keys = set()
+    for p, d in _index_artifact_jsons(Path(args.build_artifacts) if args.build_artifacts else None, "result.json"):
+        name, entry = d.get("name"), d.get("entry")
+        if not isinstance(name, str) or not NAME_RE.match(name):
+            print(f"忽略非法 name 的 result.json: {p}", file=sys.stderr)
+            continue
+        if not isinstance(entry, str) or not ENTRY_RE.match(entry):
+            entry = name
+        key = (name, entry)
+        if key in res_by_key:
+            dup_keys.add(key)
+        res_by_key[key] = (p, d)
+
+    pub_by_name = {}
+    for _, d in _index_artifact_jsons(Path(args.published_artifacts) if args.published_artifacts else None, "published*.json"):
+        n = d.get("name")
+        if isinstance(n, str) and NAME_RE.match(n) and d.get("status") == "success":
+            pub_by_name[n] = d
+    rel_by_name = {}
+    for _, d in _index_artifact_jsons(Path(args.released_artifacts) if args.released_artifacts else None, "released*.json"):
+        n = d.get("name")
+        if isinstance(n, str) and NAME_RE.match(n) and d.get("status") == "success":
+            rel_by_name[n] = d
+
+    names = list(dict.fromkeys(list(manifest_projects.keys()) + sorted({k[0] for k in res_by_key})))
+    results_dir = Path(args.results_dir) if args.results_dir else None
+    if results_dir and results_dir.exists():
+        for old_f in results_dir.glob("*.json"):
+            old_f.unlink()  # 防止上次运行残留的报告混入本次 build-report
+    if results_dir:
+        results_dir.mkdir(parents=True, exist_ok=True)
+
+    results = []
+    failed_names = []
+    for name in names:
+        spec = manifest_projects.get(name, {})
+        sha = spec.get("sha") or ""
+        version = spec.get("version") or ""
+        expected_entries = spec.get("expected_entries") or []
+        if not expected_entries:
+            # 无 manifest 时的兼容路径：用发现到的 result.json 聚合
+            exp_from_res = [
+                {"entry": e, "docker": bool(d.get("has_image")), "docker_targets": d.get("docker_targets") or [],
+                 "targets": d.get("targets") or [], "_res": d}
+                for (n, e), (_, d) in sorted(res_by_key.items()) if n == name
+            ]
+            expected_entries = exp_from_res
+            if expected_entries and not sha:
+                sha = res_by_key[(name, expected_entries[0]["entry"])][1].get("sha") or ""
+            if expected_entries and not version:
+                version = res_by_key[(name, expected_entries[0]["entry"])][1].get("version") or ""
+
+        entry_summaries = []
+        entry_errors = []
+        build_ok = True
+        methods = []
+        for ee in expected_entries:
+            ename = ee.get("entry") or name
+            if (name, ename) in dup_keys:
+                st_e, err_e, res = "failure", "同一 entry 出现多份 result.json", None
+            elif (name, ename) in res_by_key:
+                _, res = res_by_key[(name, ename)]
+                st_e = res.get("status") or "failure"
+                err_e = res.get("error")
+                if res.get("method"):
+                    methods.append(res["method"])
+            else:
+                st_e, err_e, res = "failure", "未找到该 entry 的 result.json（Job 可能在构建脚本启动前失败）", None
+            if st_e != "success":
+                build_ok = False
+                entry_errors.append(f"{ename}: {err_e or ('status=' + str(st_e))}")
+            entry_summaries.append({"entry": ename, "status": st_e, "error": err_e})
+
+        image_expected = any(bool(ee.get("docker")) for ee in expected_entries)
+        rel_expected = bool(spec.get("release_binary") if spec else False)
+        pub_rec = pub_by_name.get(name)
+        rel_rec = rel_by_name.get(name)
+        pub_problems = []
+        pub_proof_ok = True
+        rel_proof_ok = True
+
+        if pub_expected and image_expected:
+            if not (pub_rec and pub_rec.get("digest") and (not sha or pub_rec.get("sha") in (None, "", sha))):
+                pub_proof_ok = False
+                pub_problems.append("镜像发布未成功完成（缺少与本次 SHA 匹配的 published 成功元数据）")
+        if pub_expected and rel_expected:
+            exp_rt = spec.get("release_tag")
+            if not (rel_rec and (not exp_rt or rel_rec.get("release_tag") == exp_rt)):
+                rel_proof_ok = False
+                pub_problems.append("Release 发布未成功完成（缺少与本次标签匹配的 released 成功元数据）")
+
+        overall_status = "success" if (build_ok and pub_proof_ok and rel_proof_ok) else "failure"
+        nothing_to_publish = not image_expected and not rel_expected
+        # narrowed=True 是手动缩窄架构的构建：没有晋升正式 latest，不能把完整上游 SHA 标记为已完成发布
+        advance_sha = bool(overall_status == "success" and (pub_expected or nothing_to_publish)
+                           and not spec.get("narrowed"))
+
+        if pub_expected:
+            if not image_expected and not rel_expected:
+                publish_status = "none"
+            elif overall_status == "success":
+                publish_status = "success"
+            else:
+                publish_status = "failure" if build_ok else "skipped"
+        else:
+            publish_status = "skipped"
+
+        platforms = spec.get("docker_targets") or []
+        if not platforms and expected_entries:
+            plats = []
+            for ee in expected_entries:
+                for t in (ee.get("docker_targets") or ee.get("targets") or []):
+                    if t not in plats:
+                        plats.append(t)
+            platforms = plats
+        elif not platforms and (name, expected_entries[0]["entry"] if expected_entries else "") in res_by_key:
+            r0 = res_by_key[(name, expected_entries[0]["entry"])][1]
+            platforms = r0.get("docker_targets") or r0.get("targets") or []
+
+        error_msg = None
+        if overall_status != "success":
+            msgs = entry_errors + pub_problems
+            error_msg = "; ".join(msgs) or "构建或发布失败"
+            error_msg = error_msg[:1000]
+
+        rec = st["projects"].setdefault(name, {})
+        rec["build_status"] = overall_status
+        rec["publish_status"] = publish_status
+        rec["last_build_attempt_at"] = now_iso()
+        if sha:
+            rec["last_build_attempt_sha"] = sha
+        if platforms:
+            rec["platforms"] = platforms
+        if spec and not rel_expected:
+            # 清理历史版本中 release.enabled=false 却被写入的“期望 release_tag”
+            rec.pop("release_tag", None)
+
+        if overall_status == "success":
+            rec.pop("last_error", None)
+            if advance_sha and sha:
+                rec["last_successful_build_sha"] = sha
+                rec["last_successful_build_at"] = now_iso()
+            if pub_proof_ok and pub_rec and pub_expected and image_expected:
+                rec["image_digest"] = pub_rec.get("digest")
+                if pub_rec.get("image"):
+                    rec["image"] = pub_rec["image"]
+            if rel_proof_ok and rel_rec and pub_expected and rel_expected:
+                rec["release_tag"] = rel_rec.get("release_tag")
+        else:
+            rec["last_error"] = error_msg or "unknown"
+            if sha and rec.get("last_successful_build_sha") == sha:
+                rec.pop("last_successful_build_sha", None)
+
+        result = {
+            "run_id": run_id,
+            "name": name,
+            "sha": sha,
+            "status": overall_status,
+            "build_status": "success" if build_ok else "failure",
+            "publish_status": publish_status,
+            "advance_sha": advance_sha,
+            "method": methods[0] if methods and len(set(methods)) == 1 else (spec.get("method") or (methods[0] if methods else "")),
+            "version": version,
+            "platforms": platforms,
+            "image": (pub_rec.get("image") if (pub_rec and pub_proof_ok and pub_expected and image_expected) else rec.get("image")),
+            "image_digest": (pub_rec.get("digest") if (pub_rec and pub_proof_ok and pub_expected and image_expected) else rec.get("image_digest")),
+            "release_tag": (rec.get("release_tag") if (pub_expected and rel_proof_ok and rel_expected) else None),
+            "error": error_msg,
+            "recorded_at": now_iso(),
+            "entries": entry_summaries,
+        }
+        results.append(result)
+        if results_dir:
+            _write_json_atomic(results_dir / f"{name}.json", result)
+        print(f"{'OK ' if overall_status == 'success' else 'FAIL'} {name:<28} build={result['build_status']} "
+              f"publish={publish_status} advance_sha={str(advance_sha).lower()}")
+        if overall_status != "success":
+            failed_names.append(name)
+            if error_msg:
+                print(f"     reason: {error_msg[:300]}", file=sys.stderr)
+
+    save_state(sp, st)
+
+    report = {
+        "run_id": run_id,
+        "publish_expected": pub_expected,
+        "finished_at": now_iso(),
+        "project_count": len(results),
+        "failed_count": len(failed_names),
+        "projects": results,
+    }
+    out_path = Path(args.out or "reports/build-report.json")
+    _write_json_atomic(out_path, report)
+    print(f"记录完成：{len(results)} 个项目，{len(failed_names)} 个失败")
+    return 1 if failed_names else 0
 
 
 def cmd_report(args):
@@ -1214,6 +1864,9 @@ def build_parser():
     s.add_argument("--force", action="store_true")
     s.add_argument("--pins", help="JSON: {name: sha} 或 {name: {sha,version}}，由 sync 传入以固定本次构建的 SHA")
     s.add_argument("--github-output", action="store_true")
+    s.add_argument("--targets", help="逗号或空格分隔的目标覆盖（手动覆盖时同步收窄矩阵与发布期望平台）")
+    s.add_argument("--manifest-out", help="输出可信构建/发布清单 JSON（供 publish/record 核对，不信任构建产物自报参数）")
+    s.add_argument("--owner", help="GHCR owner（默认取 GITHUB_REPOSITORY_OWNER）")
     s.set_defaults(func=cmd_plan)
 
     s = cmd_parser("env", help="输出项目的构建环境变量（shell/json）")
@@ -1263,7 +1916,21 @@ def build_parser():
     s.add_argument("--error")
     s.add_argument("--run-id")
     s.add_argument("--results-dir")
+    s.add_argument("--entry")
+    s.add_argument("--no-advance-sha", dest="advance_sha", action="store_false", default=True)
     s.set_defaults(func=cmd_record)
+
+    s = cmd_parser("record-all", help="按项目聚合所有 entry 与发布元数据，写一次 state 与报告")
+    s.add_argument("--state")
+    s.add_argument("--manifest")
+    s.add_argument("--build-artifacts")
+    s.add_argument("--published-artifacts")
+    s.add_argument("--released-artifacts")
+    s.add_argument("--publish-expected", action="store_true")
+    s.add_argument("--run-id")
+    s.add_argument("--results-dir", default="reports/run-results")
+    s.add_argument("--out", default="reports/build-report.json")
+    s.set_defaults(func=cmd_record_all)
 
     s = cmd_parser("report", help="汇总本次运行报告")
     s.add_argument("--run-id")
@@ -1290,15 +1957,21 @@ def build_parser():
 
 
 def main(argv=None):
-    args = build_parser().parse_args(argv)
-    # 全局 --config 需要能放在子命令之后也能生效
-    if not Path(args.config).exists() and Path("upstream.json").exists():
-        args.config = "upstream.json"
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    # argparse 子解析器会把主解析器里靠前的 --config 覆盖成 SUPPRESS/default，
+    # 这里先用独立解析器扫描 --config（放子命令前或后均可），再显式赋给 args.config。
+    pre = argparse.ArgumentParser(add_help=False)
+    pre.add_argument("--config", default=None)
+    pre_args, _ = pre.parse_known_args(raw_argv)
+    args = build_parser().parse_args(raw_argv)
+    args.config = pre_args.config or "upstream.json"
     try:
         return args.func(args)
     except ConfigError as e:
         die("配置错误:\n" + "\n".join(e.problems), 2)
     except UbError as e:
+        die(str(e))
+    except FileNotFoundError as e:
         die(str(e))
     except KeyboardInterrupt:
         die("中断", 130)
