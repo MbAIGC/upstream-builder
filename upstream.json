@@ -191,7 +191,7 @@
             200,
             503
           ],
-          "command": "wget -q -S -O /tmp/healthz.json http://127.0.0.1:7863/healthz 2>&1 | grep -Eq 'HTTP/[0-9.]+ (200|503)' && grep -q '\"service\": *\"workbuddy2api\"' /tmp/healthz.json",
+          "command": "python3 -c 'import http.client,json; c=http.client.HTTPConnection(\"127.0.0.1\",7863,timeout=3); c.request(\"GET\",\"/healthz\"); r=c.getresponse(); b=r.read(); assert r.status in (200,503) and json.loads(b)[\"service\"]==\"workbuddy2api\"'",
           "timeout": 90
         }
       },

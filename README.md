@@ -242,7 +242,8 @@ docs/verification/          本地实测日志与复现脚本
 
 `workbuddy2api-panel` 有两个坑：默认配置监听 `127.0.0.1:7863`（宿主机通过 `-p` 映射访问不到，
 但容器内 `docker exec` 能访问），且无可用账号时 `/healthz` 返回 **503**（进程本身健康）。
-所以它的 smoke 用 `command` 在容器内检查 `200/503` 且响应带 `"service":"workbuddy2api"`。
+所以它的 smoke 用 `command` 在容器内用 Python `http.client`（镜像已自带 `python3`）检查 `200/503`
+且响应 JSON 的 `"service"` 为 `"workbuddy2api"`（不要写 `wget -q -S`：`-q` 会把 `-S` 的响应头也吞掉）。
 
 > **workbuddy2api-panel 运行提示**：容器启动时需加 `-e WB2A_LISTEN=0.0.0.0:7863` 才会监听外部网卡，
 > 并挂载 `/app/auths`、`/app/data` 和**已存在的文件** `/app/config.json`（否则 Docker 会把挂载点建成目录）。
