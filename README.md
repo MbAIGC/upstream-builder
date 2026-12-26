@@ -9,11 +9,13 @@
 |---|---|---|---|---|
 | **cline2api** | [luawei1/cline2api](https://github.com/luawei1/cline2api) | `ghcr.io/mbaigc/cline2api` | linux/amd64, linux/arm64 | `3457` / `/app/data` |
 | **cline-pass-switcher-go** | [Hxjcc/cline-pass-switcher-go](https://github.com/Hxjcc/cline-pass-switcher-go) | `ghcr.io/mbaigc/cline-pass-switcher-go` | linux/amd64, linux/arm64 | `3123` / `/data` |
+| **workbuddy2api-panel** | [misakano7545/workbuddy2api-panel](https://github.com/misakano7545/workbuddy2api-panel) | `ghcr.io/mbaigc/workbuddy2api-panel` | linux/amd64, linux/arm64 | `7863` / `/app/auths`、`/app/data`（另需挂载 `/app/config.json`） |
 
 ```bash
 # 最近一次验证通过的构建
 docker pull ghcr.io/mbaigc/cline2api:latest
 docker pull ghcr.io/mbaigc/cline-pass-switcher-go:latest
+docker pull ghcr.io/mbaigc/workbuddy2api-panel:latest
 
 # 不可变标签：指向具体上游 commit，可精确复现
 docker pull ghcr.io/mbaigc/cline2api:sha-5b60a67
@@ -237,6 +239,13 @@ docs/verification/          本地实测日志与复现脚本
 "smoke": { "container_port": 3457, "path": "/health", "expect": [200] }        // cline2api
 "smoke": { "container_port": 3123, "path": "/",       "expect": [200, 403] }   // cps
 ```
+
+`workbuddy2api-panel` 有两个坑：默认配置监听 `127.0.0.1:7863`（宿主机通过 `-p` 映射访问不到，
+但容器内 `docker exec` 能访问），且无可用账号时 `/healthz` 返回 **503**（进程本身健康）。
+所以它的 smoke 用 `command` 在容器内检查 `200/503` 且响应带 `"service":"workbuddy2api"`。
+
+> **workbuddy2api-panel 运行提示**：容器启动时需加 `-e WB2A_LISTEN=0.0.0.0:7863` 才会监听外部网卡，
+> 并挂载 `/app/auths`、`/app/data` 和**已存在的文件** `/app/config.json`（否则 Docker 会把挂载点建成目录）。
 
 ### 多语言与镜像架构策略
 

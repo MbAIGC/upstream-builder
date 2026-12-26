@@ -145,6 +145,62 @@
         ],
         "_note": "release.enabled=false：当前不发 GitHub Release，只发布 GHCR 镜像"
       }
+    },
+    {
+      "name": "workbuddy2api-panel",
+      "repo": "https://github.com/misakano7545/workbuddy2api-panel",
+      "ref": {
+        "type": "release-latest"
+      },
+      "version_source": "tag",
+      "build": {
+        "enabled": true,
+        "language": "go",
+        "method": "dockerfile",
+        "go_version": "1.26.10",
+        "workdir": ".",
+        "package": "./cmd/server",
+        "binary": "wb2api",
+        "ldflags": "-s -w",
+        "cross_compile": true,
+        "test": {
+          "enabled": true,
+          "required": false
+        }
+      },
+      "docker": {
+        "enabled": true,
+        "strategy": "upstream",
+        "image": "ghcr.io/{owner}/workbuddy2api-panel",
+        "dockerfile": "Dockerfile",
+        "context": ".",
+        "provenance": false,
+        "tags": [
+          "sha-{short_sha}",
+          "latest",
+          "{version}"
+        ],
+        "targets": [
+          "linux/amd64",
+          "linux/arm64"
+        ],
+        "smoke": {
+          "container_port": 7863,
+          "path": "/healthz",
+          "expect": [
+            200,
+            503
+          ],
+          "command": "wget -q -S -O /tmp/healthz.json http://127.0.0.1:7863/healthz 2>&1 | grep -Eq 'HTTP/[0-9.]+ (200|503)' && grep -q '\"service\": *\"workbuddy2api\"' /tmp/healthz.json",
+          "timeout": 90
+        }
+      },
+      "release": {
+        "enabled": false,
+        "binary": false,
+        "tag_strategy": "upstream-tag",
+        "_note": "release.enabled=false：当前不发 GitHub Release，只发布 GHCR 镜像"
+      }
     }
   ]
 }
