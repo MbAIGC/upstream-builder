@@ -43,6 +43,13 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn("-f checkout_sha=\"$CHECKOUT_SHA\"", s)
         self.assertIn("commit_sha=$(git rev-parse HEAD)", s)
 
+    def test_optional_publish_downloads_use_pattern_not_bare_name(self):
+        b = self.read("build.yml")
+        # name: published-a... 在 artifact 不存在时即使 continue-on-error 也会留下 error 注解；pattern 则静默跳过
+        self.assertNotIn("name: published-a${{ github.run_attempt }}\n          path: artifacts/published", b)
+        self.assertIn("pattern: published-a${{ github.run_attempt }}", b)
+        self.assertIn("pattern: released-a${{ github.run_attempt }}", b)
+
 
 if __name__ == "__main__":
     unittest.main()

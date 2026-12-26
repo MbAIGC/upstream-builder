@@ -361,18 +361,16 @@ jobs:
           pattern: build-a${{ github.run_attempt }}-*
           path: artifacts/build
 
-      - name: 下载发布成功元数据（可选：发布失败时可能不存在）
-        continue-on-error: true
+      - name: 下载发布成功元数据（可选：pattern 匹配为 0 时静默跳过，不产生 Artifact not found 注解）
         uses: actions/download-artifact@v8
         with:
-          name: published-a${{ github.run_attempt }}
+          pattern: published-a${{ github.run_attempt }}
           path: artifacts/published
 
       - name: 下载 Release 成功元数据（可选）
-        continue-on-error: true
         uses: actions/download-artifact@v8
         with:
-          name: released-a${{ github.run_attempt }}
+          pattern: released-a${{ github.run_attempt }}
           path: artifacts/released
 
       - name: 记录状态并生成报告
