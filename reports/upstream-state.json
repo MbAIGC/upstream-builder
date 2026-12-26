@@ -50,11 +50,11 @@
     "workbuddy2api-panel": {
       "build_status": "success",
       "image": "ghcr.io/mbaigc/workbuddy2api-panel",
-      "image_digest": "sha256:865880da046442ab96559babeeaa5a9f1c55a869be70c52e78df9a4d46c65f49",
-      "last_build_attempt_at": "2026-12-26T14:27:13Z",
+      "image_digest": "sha256:28f1e27fcce30054c0ba5fbb801c197345796b4a8e9dc4e625c3b7154d7c6725",
+      "last_build_attempt_at": "2026-12-26T14:47:26Z",
       "last_build_attempt_sha": "a3bf4571a6a1caa37a8c0e683161fb93afffcd03",
       "last_decision": "up-to-date",
-      "last_successful_build_at": "2026-12-26T14:27:13Z",
+      "last_successful_build_at": "2026-12-26T14:47:26Z",
       "last_successful_build_sha": "a3bf4571a6a1caa37a8c0e683161fb93afffcd03",
       "last_synced_at": "2026-12-26T14:37:27Z",
       "last_synced_sha": "a3bf4571a6a1caa37a8c0e683161fb93afffcd03",
@@ -62,15 +62,15 @@
         "linux/amd64",
         "linux/arm64"
       ],
+      "publish_status": "success",
       "ref": {
         "type": "release-latest"
       },
-      "release_tag": "workbuddy2api-panel/v2026.12.25.2259",
       "repo": "https://github.com/misakano7545/workbuddy2api-panel",
       "resolved_sha": "a3bf4571a6a1caa37a8c0e683161fb93afffcd03",
       "resolved_version": "v2026.12.25.2259"
     }
   },
-  "updated_at": "2026-12-26T14:37:27Z",
+  "updated_at": "2026-12-26T14:47:26Z",
   "version": 1
 }
