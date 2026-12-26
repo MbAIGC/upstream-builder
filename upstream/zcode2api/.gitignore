@@ -1,0 +1,11 @@
+node_modules/
+bin/
+dist/
+coverage.out
+data/
+/.zcode2api-docker*
+.zcode/
+config.json
+probe-*.json
+/test/*
+!/test/*_test.go

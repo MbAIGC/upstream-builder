@@ -1,0 +1,17 @@
+{
+  "archive_bytes": 1269749,
+  "fetched_at": "2026-12-26T14:56:58Z",
+  "file_count": 220,
+  "note": "上游 tar.gz 源码快照（剔除 .git 与 stripped 列出的目录，如 .github/ 以防上游 workflow 在本仓库执行；tree_sha256 与 file_count 统计剥离后的文件树，不含 UPSTREAM.json 本身）。",
+  "project": "zcode2api",
+  "ref": {
+    "type": "release-latest"
+  },
+  "repo": "https://github.com/7sen1ot/zcode2api",
+  "sha": "0c00745027086604f11742dc1458c3a2eb1b2354",
+  "stripped": [
+    ".github"
+  ],
+  "tree_sha256": "292848491b968e375c77c5f922dbca028da08b3d3e1fd16b5920153024d93108",
+  "version": "v1.7.7"
+}

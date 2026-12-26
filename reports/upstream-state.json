@@ -47,6 +47,17 @@
       "resolved_sha": "68751e7ea15e1658da557475dbe3fbcafdcdb076",
       "resolved_version": "v1.6.7"
     },
+    "creditdaddy": {
+      "last_decision": "sha-changed",
+      "last_synced_at": "2026-12-26T14:56:58Z",
+      "last_synced_sha": "1889f64ed665d505e79c789df72fb2c96e491561",
+      "ref": {
+        "type": "release-latest"
+      },
+      "repo": "https://github.com/techysy/CreditDaddy",
+      "resolved_sha": "1889f64ed665d505e79c789df72fb2c96e491561",
+      "resolved_version": "v1.8.9"
+    },
     "workbuddy2api-panel": {
       "build_status": "success",
       "image": "ghcr.io/mbaigc/workbuddy2api-panel",
@@ -69,8 +80,19 @@
       "repo": "https://github.com/misakano7545/workbuddy2api-panel",
       "resolved_sha": "a3bf4571a6a1caa37a8c0e683161fb93afffcd03",
       "resolved_version": "v2026.12.25.2259"
+    },
+    "zcode2api": {
+      "last_decision": "sha-changed",
+      "last_synced_at": "2026-12-26T14:56:58Z",
+      "last_synced_sha": "0c00745027086604f11742dc1458c3a2eb1b2354",
+      "ref": {
+        "type": "release-latest"
+      },
+      "repo": "https://github.com/7sen1ot/zcode2api",
+      "resolved_sha": "0c00745027086604f11742dc1458c3a2eb1b2354",
+      "resolved_version": "v1.7.7"
     }
   },
-  "updated_at": "2026-12-26T14:47:26Z",
+  "updated_at": "2026-12-26T14:56:58Z",
   "version": 1
 }
