@@ -53,7 +53,7 @@
       "image_digest": "sha256:36c4ef7fd257432add26d8671d26c4d559fb229fb4a2e46d8b84af6f1ff3af49",
       "last_build_attempt_at": "2026-12-26T15:09:43Z",
       "last_build_attempt_sha": "1889f64ed665d505e79c789df72fb2c96e491561",
-      "last_decision": "sha-changed",
+      "last_decision": "up-to-date",
       "last_successful_build_at": "2026-12-26T15:09:43Z",
       "last_successful_build_sha": "1889f64ed665d505e79c789df72fb2c96e491561",
       "last_synced_at": "2026-12-26T15:27:15Z",
@@ -117,6 +117,6 @@
       "resolved_version": "v1.7.7"
     }
   },
-  "updated_at": "2026-12-26T15:27:15Z",
+  "updated_at": "2026-12-26T15:28:26Z",
   "version": 1
 }
