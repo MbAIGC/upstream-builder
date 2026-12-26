@@ -201,6 +201,115 @@
         "tag_strategy": "upstream-tag",
         "_note": "release.enabled=false：当前不发 GitHub Release，只发布 GHCR 镜像"
       }
+    },
+    {
+      "name": "creditdaddy",
+      "repo": "https://github.com/techysy/CreditDaddy",
+      "ref": {
+        "type": "release-latest"
+      },
+      "version_source": "tag",
+      "build": {
+        "enabled": false,
+        "language": "node",
+        "node_version": "22",
+        "cross_compile": true,
+        "test": {
+          "enabled": false,
+          "required": false
+        }
+      },
+      "docker": {
+        "enabled": true,
+        "strategy": "upstream",
+        "image": "ghcr.io/{owner}/creditdaddy",
+        "dockerfile": "Dockerfile",
+        "context": ".",
+        "provenance": false,
+        "build_args": {
+          "GITHUB_SHA": "{sha}",
+          "GITHUB_REF_NAME": "{version}"
+        },
+        "tags": [
+          "sha-{short_sha}",
+          "latest",
+          "{version}"
+        ],
+        "targets": [
+          "linux/amd64",
+          "linux/arm64"
+        ],
+        "smoke": {
+          "container_port": 47860,
+          "path": "/api/status",
+          "expect": [
+            200
+          ],
+          "command": "node -e \"fetch('http://127.0.0.1:'+(process.env.PORT||47860)+'/api/status').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\"",
+          "timeout": 90
+        }
+      },
+      "release": {
+        "enabled": false,
+        "binary": false,
+        "tag_strategy": "upstream-tag",
+        "_note": "release.enabled=false：当前不发 GitHub Release，只发布 GHCR 镜像"
+      }
+    },
+    {
+      "name": "zcode2api",
+      "repo": "https://github.com/7sen1ot/zcode2api",
+      "ref": {
+        "type": "release-latest"
+      },
+      "version_source": "tag",
+      "build": {
+        "enabled": true,
+        "language": "go",
+        "method": "dockerfile",
+        "go_version": "1.26",
+        "workdir": ".",
+        "package": ".",
+        "binary": "zcode2api",
+        "ldflags": "-s -w",
+        "cross_compile": true,
+        "test": {
+          "enabled": true,
+          "required": false
+        }
+      },
+      "docker": {
+        "enabled": true,
+        "strategy": "upstream",
+        "image": "ghcr.io/{owner}/zcode2api",
+        "dockerfile": "Dockerfile",
+        "context": ".",
+        "provenance": false,
+        "tags": [
+          "sha-{short_sha}",
+          "latest",
+          "{version}"
+        ],
+        "targets": [
+          "linux/amd64",
+          "linux/arm64"
+        ],
+        "smoke": {
+          "container_port": 6780,
+          "path": "/healthz",
+          "expect": [
+            200
+          ],
+          "command": "zcode2api --healthcheck auto",
+          "timeout": 90
+        }
+      },
+      "release": {
+        "enabled": false,
+        "binary": false,
+        "tag_strategy": "upstream-tag",
+        "_note": "release.enabled=false：当前不发 GitHub Release，只发布 GHCR 镜像"
+      }
     }
   ]
 }

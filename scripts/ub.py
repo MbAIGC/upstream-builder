@@ -365,7 +365,7 @@ def validate_project(where, proj, defaults) -> list:
                 arches.add(parse_target(t)[1])
             except UbError:
                 pass
-        if lang in NO_CROSS_COMPILE and cross and len(arches) > 1:
+        if build_enabled and method == "native" and lang in NO_CROSS_COMPILE and cross and len(arches) > 1:
             p.append(f"{where}.build.cross_compile: {lang} 无法交叉编译出多架构产物，"
                      f"声明 cross_compile=true 但 targets 含 {sorted(arches)}；"
                      "必须改为 false 并使用原生 runner（例如 ubuntu-24.04-arm）")
@@ -1028,8 +1028,10 @@ def expand_entries(proj, defaults, entry, override_targets=None):
     """
     build = proj.get("build") or {}
     docker_cfg = proj.get("docker") or {}
-    cross = build.get("cross_compile", True)
-    build_enabled = bool(build.get("enabled", bool(build))) and build.get("method") != "dockerfile"
+    binary_compile = bool(build.get("enabled", bool(build))) and build.get("method") != "dockerfile"
+    # cross_compile 描述的是“宿主机编译二进制”的能力；纯镜像 / Dockerfile 构建走 buildx + QEMU，多架构不按二进制交叉编译拆 runner
+    cross = build.get("cross_compile", True) if binary_compile else True
+    build_enabled = binary_compile
     # method=dockerfile 时二进制编译在 Dockerfile 内完成，不产生独立二进制目标
     effective_build = list(_project_targets(proj, defaults, "build")) if build_enabled else []
     docker_targets = list(_project_targets(proj, defaults, "docker")) if entry["docker"] else []

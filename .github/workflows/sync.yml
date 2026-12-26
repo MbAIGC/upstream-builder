@@ -43,7 +43,7 @@ jobs:
       projects: ${{ steps.plan.outputs.projects }}
       pins: ${{ steps.plan.outputs.pins }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: 校验 upstream.json
         run: python3 scripts/ub.py validate

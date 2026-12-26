@@ -253,6 +253,19 @@ class MatrixExpansionTests(unittest.TestCase):
         self.assertEqual(spec["promote_tags"], [])
         self.assertTrue(spec["push_tag"].startswith("sha-aaaaaaa-ov-"))
 
+    def test_pure_image_multi_arch_not_split_into_binary_arch_entries(self):
+        p = base_project("pureimg")
+        p["build"] = {"enabled": False, "language": "node", "node_version": "22", "cross_compile": False}
+        self.assertEqual(ub.validate_config(base_cfg([p])), [])
+        base = {"name": "pureimg", "sha": SHA1, "version": "v1", "language": "node", "method": "none",
+                "docker": True, "release": False}
+        entries = ub.expand_entries(p, {"targets": ["linux/amd64", "linux/arm64"]}, base)
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["runner"], "ubuntu-latest")
+        self.assertEqual(entries[0]["targets"], "")
+        self.assertEqual(entries[0]["docker_targets"], "linux/amd64 linux/arm64")
+        self.assertTrue(entries[0]["needs_qemu"])
+
 
 class EnvContractTests(unittest.TestCase):
     def test_env_contract_fields_and_multiline(self):

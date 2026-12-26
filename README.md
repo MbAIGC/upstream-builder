@@ -10,12 +10,16 @@
 | **cline2api** | [luawei1/cline2api](https://github.com/luawei1/cline2api) | `ghcr.io/mbaigc/cline2api` | linux/amd64, linux/arm64 | `3457` / `/app/data` |
 | **cline-pass-switcher-go** | [Hxjcc/cline-pass-switcher-go](https://github.com/Hxjcc/cline-pass-switcher-go) | `ghcr.io/mbaigc/cline-pass-switcher-go` | linux/amd64, linux/arm64 | `3123` / `/data` |
 | **workbuddy2api-panel** | [misakano7545/workbuddy2api-panel](https://github.com/misakano7545/workbuddy2api-panel) | `ghcr.io/mbaigc/workbuddy2api-panel` | linux/amd64, linux/arm64 | `7863` / `/app/auths`、`/app/data`（另需挂载 `/app/config.json`） |
+| **creditdaddy** | [techysy/CreditDaddy](https://github.com/techysy/CreditDaddy) | `ghcr.io/mbaigc/creditdaddy` | linux/amd64, linux/arm64 | `47860` / `/data`（需设 `CREDITDADDY_PASSWORD`） |
+| **zcode2api** | [7sen1ot/zcode2api](https://github.com/7sen1ot/zcode2api) | `ghcr.io/mbaigc/zcode2api` | linux/amd64, linux/arm64 | `6789`（Web）、`6780`（网关）/ `/app/data` |
 
 ```bash
 # 最近一次验证通过的构建
 docker pull ghcr.io/mbaigc/cline2api:latest
 docker pull ghcr.io/mbaigc/cline-pass-switcher-go:latest
 docker pull ghcr.io/mbaigc/workbuddy2api-panel:latest
+docker pull ghcr.io/mbaigc/creditdaddy:latest
+docker pull ghcr.io/mbaigc/zcode2api:latest
 
 # 不可变标签：指向具体上游 commit，可精确复现
 docker pull ghcr.io/mbaigc/cline2api:sha-5b60a67
@@ -272,6 +276,17 @@ docs/verification/          本地实测日志与复现脚本
 
 > **workbuddy2api-panel 运行提示**：容器启动时需加 `-e WB2A_LISTEN=0.0.0.0:7863` 才会监听外部网卡，
 > 并挂载 `/app/auths`、`/app/data` 和**已存在的文件** `/app/config.json`（否则 Docker 会把挂载点建成目录）。
+
+`creditdaddy` 未设密码时只允许 loopback 调 `/api/*`（宿主机经 `-p` 访问会拿到 403），smoke 因此用上游镜像内
+同样的 node 命令在容器内访问 `127.0.0.1:47860/api/status`（200 才算就绪）：
+
+> **creditdaddy 运行提示**：CMD 默认监听 `0.0.0.0:47860`。**务必设置强口令**
+> `-e CREDITDADDY_PASSWORD='<强口令>'`，否则从宿主机浏览器经映射端口访问 `/api/*` 会被 403 拒绝（这是上游的安全策略）。
+> 数据卷挂载 `/data`。构建参数已通过 `docker.build_args` 传入 `GITHUB_SHA` 与 `GITHUB_REF_NAME`，
+> 使面板构建身份正确显示为 `channel=release`。
+
+`zcode2api` 镜像已设 `ZCODE2API_HOST=0.0.0.0`，自带 `zcode2api --healthcheck auto`（读 `/app/data/ports.json`
+中的网关端口并请求 `/healthz` 返回 200），smoke 直接复用该命令；端口为 `6789`（Web 面板）与 `6780`（API 网关），数据卷 `/app/data`。
 
 ### 多语言与镜像架构策略
 

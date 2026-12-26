@@ -59,7 +59,7 @@ jobs:
       matrix: ${{ steps.plan.outputs.matrix }}
       projects: ${{ steps.plan.outputs.projects }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.checkout_sha || github.sha }}
 
@@ -83,7 +83,7 @@ jobs:
           python3 scripts/ub.py plan "${args[@]}"
 
       - name: 上传可信计划清单（发布与记录只认这份清单，不信构建产物自报参数）
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: plan-manifest-a${{ github.run_attempt }}
           path: ${{ runner.temp }}/plan-manifest.json
@@ -120,7 +120,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.checkout_sha || github.sha }}
 
@@ -169,7 +169,7 @@ jobs:
       # 所以必须显式关掉，改由下面的 actions/cache 按 lockfile 哈希缓存。
       - name: 安装 Go
         if: env.UB_LANGUAGE == 'go'
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: ${{ env.UB_GO_VERSION }}
           cache: false
@@ -178,13 +178,13 @@ jobs:
       # 直接报 "Caching for 'false' is not supported"。依赖缓存统一交给下面的 actions/cache。
       - name: 安装 Node
         if: env.UB_NEEDS_NODE == 'true'
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: ${{ env.UB_NODE_VERSION }}
 
       - name: 安装 Python
         if: env.UB_NEEDS_PYTHON == 'true'
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ env.UB_PYTHON_VERSION }}
 
@@ -200,7 +200,7 @@ jobs:
           echo "hash=$(python3 scripts/ub.py lockhash --project "$UB_NAME" --src "$UB_SRC")" >> "$GITHUB_OUTPUT"
 
       - name: 恢复依赖缓存
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/go/pkg/mod
@@ -214,11 +214,11 @@ jobs:
 
       - name: 设置 QEMU（镜像走 QEMU 多架构时才需要）
         if: matrix.needs_qemu
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@v4
 
       - name: 设置 Buildx
         if: env.UB_DOCKER_ENABLED == 'true'
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: 构建与验证
         env:
@@ -227,7 +227,7 @@ jobs:
 
       - name: 上传构建产物
         if: always() && env.UB_OUT != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           # 带 run_attempt 前缀：重跑失败 job 不会与上次 attempt 的 artifact 冲突，发布/记录只下载本次 attempt
           name: build-a${{ github.run_attempt }}-${{ matrix.entry }}
@@ -248,18 +248,18 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.checkout_sha || github.sha }}
 
       - name: 下载可信计划清单
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: plan-manifest-a${{ github.run_attempt }}
           path: artifacts/plan
 
       - name: 下载本次 attempt 的构建产物
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: build-a${{ github.run_attempt }}-*
           path: artifacts/build
@@ -282,7 +282,7 @@ jobs:
 
       - name: 上传发布元数据
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: published-a${{ github.run_attempt }}
           path: ${{ runner.temp }}/publish
@@ -298,18 +298,18 @@ jobs:
     permissions:
       contents: write          # 只有这一层能写 Release
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.checkout_sha || github.sha }}
 
       - name: 下载可信计划清单
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: plan-manifest-a${{ github.run_attempt }}
           path: artifacts/plan
 
       - name: 下载本次 attempt 的构建产物
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: build-a${{ github.run_attempt }}-*
           path: artifacts/build
@@ -328,7 +328,7 @@ jobs:
 
       - name: 上传发布元数据
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: released-a${{ github.run_attempt }}
           path: ${{ runner.temp }}/release
@@ -344,33 +344,33 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.repository.default_branch || 'main' }}
 
       - name: 下载可信计划清单与构建产物
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: plan-manifest-a${{ github.run_attempt }}
           path: artifacts/plan
           merge-multiple: true
 
       - name: 下载本次 attempt 的 build 产物目录
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: build-a${{ github.run_attempt }}-*
           path: artifacts/build
 
       - name: 下载发布成功元数据（可选：发布失败时可能不存在）
         continue-on-error: true
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: published-a${{ github.run_attempt }}
           path: artifacts/published
 
       - name: 下载 Release 成功元数据（可选）
         continue-on-error: true
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: released-a${{ github.run_attempt }}
           path: artifacts/released
@@ -397,7 +397,7 @@ jobs:
 
       - name: 上传构建报告
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: build-report-a${{ github.run_attempt }}
           path: |

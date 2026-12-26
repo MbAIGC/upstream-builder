@@ -13,8 +13,18 @@ class WorkflowContractTests(unittest.TestCase):
 
     def test_build_artifact_names_scoped_by_run_attempt(self):
         txt = self.read("build.yml")
-        for m in re.finditer(r"uses: actions/upload-artifact@v4\n(?:.*\n){1,10}?\s+name: ([^\n]+)", txt):
+        for m in re.finditer(r"uses: actions/upload-artifact@v\d+\n(?:.*\n){1,10}?\s+name: ([^\n]+)", txt):
             self.assertIn("github.run_attempt", m.group(1), f"artifact 名未按 attempt 隔离: {m.group(1)}")
+
+    def test_all_workflow_actions_use_node24_majors(self):
+        old_refs = {
+            "actions/checkout@v4", "actions/upload-artifact@v4", "actions/download-artifact@v4",
+            "actions/setup-go@v5", "actions/setup-node@v4", "actions/setup-python@v5", "actions/cache@v4",
+            "docker/setup-qemu-action@v3", "docker/setup-buildx-action@v3",
+        }
+        for wf in WF.glob("*.yml"):
+            for ref in re.findall(r"uses:\s+([^\s]+)", self.read(wf.name)):
+                self.assertNotIn(ref, old_refs, f"{wf.name} 仍引用基于 Node 20 的旧 Action: {ref}")
 
     def test_publish_uses_trusted_manifest_and_record_checks_publish_results(self):
         txt = self.read("build.yml")
