@@ -194,6 +194,47 @@ class StateAndPlanTests(unittest.TestCase):
         self.assertTrue(need)
         self.assertEqual(reason, "sha-changed")
 
+    def test_per_project_sync_layout_none_skips_repo_snapshot(self):
+        import subprocess
+        p = base_project("no-store", sync={"layout": "none"})
+        p2 = base_project("keep-store")
+        bad = base_project("bad", sync={"layout": "weird"})
+        self.assertTrue(ub.validate_config(base_cfg([bad])))
+        self.assertEqual(ub.validate_config(base_cfg([p, p2])), [])
+
+        d = Path(tempfile.mkdtemp())
+        cfg = base_cfg([p, p2])
+        cp = d / "upstream.json"
+        cp.write_text(json.dumps(cfg))
+        st_path = d / "state.json"
+        st_path.write_text(json.dumps({"version": 1, "projects": {
+            "no-store": {"resolved_sha": SHA1, "resolved_version": "v1"},
+            "keep-store": {"resolved_sha": SHA2, "resolved_version": "v2"},
+        }}))
+        pins = {"no-store": {"sha": SHA1, "version": "v1"}}
+        r = subprocess.run(
+            [sys.executable, "-B", str(REPO / "scripts/ub.py"), "sync-source-all", "--config", str(cp),
+             "--state", str(st_path), "--project", "no-store", "--pins", json.dumps(pins)],
+            cwd=d, capture_output=True, text=True,
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse((d / "upstream").exists(), "layout=none 项目不应在仓库内生成源码目录")
+        rec = ub.load_state(st_path)["projects"]["no-store"]
+        self.assertEqual(rec["last_synced_sha"], SHA1)
+
+        r_env = subprocess.run(
+            [sys.executable, "-B", str(REPO / "scripts/ub.py"), "env", "--config", str(cp),
+             "--project", "no-store", "--sha", SHA1, "--format", "json"],
+            cwd=d, capture_output=True, text=True,
+        )
+        self.assertEqual(json.loads(r_env.stdout)["UB_SYNC_LAYOUT"], "none")
+        r_env2 = subprocess.run(
+            [sys.executable, "-B", str(REPO / "scripts/ub.py"), "env", "--config", str(cp),
+             "--project", "keep-store", "--sha", SHA2, "--format", "json"],
+            cwd=d, capture_output=True, text=True,
+        )
+        self.assertEqual(json.loads(r_env2.stdout)["UB_SYNC_LAYOUT"], "repo")
+
 
 class MatrixExpansionTests(unittest.TestCase):
     def test_native_per_arch_extra_targets_not_lost_and_smoke_arch(self):

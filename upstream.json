@@ -254,6 +254,9 @@
         "binary": false,
         "tag_strategy": "upstream-tag",
         "_note": "release.enabled=false：当前不发 GitHub Release，只发布 GHCR 镜像"
+      },
+      "sync": {
+        "layout": "none"
       }
     },
     {

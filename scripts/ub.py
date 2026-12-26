@@ -141,6 +141,7 @@ def _check_str_map(where, obj) -> list:
 
 DEFAULTS_KEYS = {"targets", "continue_on_error", "runners"}
 SYNC_KEYS = {"layout", "state_file", "upstream_dir"}
+PROJECT_SYNC_KEYS = {"layout"}
 REF_KEYS = {"type", "value"}
 BUILD_KEYS = {
     "enabled", "language", "method", "go_version", "python_version", "node_version",
@@ -266,6 +267,11 @@ def validate_project(where, proj, defaults) -> list:
         p.append(f"{where}.version_source: ref 是 {ref.get('type')} 时不可能有 tag 版本，请用 sha")
 
     p += _check_keys(f"{where}.throttle", proj.get("throttle", {}), THROTTLE_KEYS)
+    psync = proj.get("sync", {})
+    p += _check_keys(f"{where}.sync", psync, PROJECT_SYNC_KEYS)
+    if isinstance(psync, dict) and "layout" in psync:
+        if psync["layout"] not in {"repo", "none"}:
+            p.append(f"{where}.sync.layout: 只支持 'repo' 或 'none'，收到 {psync['layout']!r}")
     th = proj.get("throttle", {})
     if not isinstance(th, dict):
         p.append(f"{where}.throttle: 必须是对象")
@@ -873,6 +879,11 @@ def _upstream_dir(cfg) -> Path:
     return Path(cfg.get("sync", {}).get("upstream_dir", "upstream"))
 
 
+def _project_sync_layout(cfg, proj) -> str:
+    ps = (proj.get("sync") or {}).get("layout") if isinstance(proj.get("sync"), dict) else None
+    return ps or (cfg.get("sync") or {}).get("layout", "repo")
+
+
 def _pin_sha(pins, name):
     v = pins.get(name)
     if isinstance(v, dict):
@@ -897,7 +908,12 @@ def cmd_sync_source(args):
     cfg = load_config(args.config)
     proj = get_project(cfg, args.project)
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
-    dest = Path(args.dest) if args.dest else _upstream_dir(cfg) / proj["name"]
+    if args.dest:
+        dest = Path(args.dest)
+    elif _project_sync_layout(cfg, proj) == "none":
+        dest = Path(tempfile.gettempdir()) / "ub-manual-src" / proj["name"]
+    else:
+        dest = _upstream_dir(cfg) / proj["name"]
     sha = args.sha
     if not sha:
         st = load_state(state_path(cfg, args.state))
@@ -910,7 +926,7 @@ def cmd_sync_source(args):
         die(f"{proj['name']}: 没有目标 SHA，请用 --sha 指定或先跑 plan")
     version = args.version or rec_version or sha[:7]
     info = materialize_snapshot(proj, sha, version, dest, token, dry_run=args.dry_run)
-    if not args.dry_run and not args.dest:
+    if not args.dry_run and not args.dest and _project_sync_layout(cfg, proj) != "none":
         sp = state_path(cfg, args.state)
         st = load_state(sp)
         rec = st["projects"].setdefault(proj["name"], {})
@@ -942,8 +958,22 @@ def cmd_sync_source_all(args):
         if not sha:
             print(f"skip {name}: 没有 SHA", file=sys.stderr)
             continue
-        dest = _upstream_dir(cfg) / name
         version = version or sha[:7]
+        if _project_sync_layout(cfg, proj) == "none":
+            # 现场按 SHA 拉源码、不进管理仓库：避开上游内置 OAuth Client Secret 触发 GitHub Push Protection
+            if not args.dry_run:
+                rec = st["projects"].setdefault(name, {})
+                if rec.get("last_synced_sha") != sha:
+                    rec["last_synced_at"] = now_iso()
+                rec["last_synced_sha"] = sha
+                rec["resolved_sha"] = sha
+                rec["resolved_version"] = version
+            info = {"project": name, "dest": "", "sha": sha, "changed": False,
+                    "reason": "layout-none-fetch-at-build", "version": version}
+            print(f"SYNC-SKIP {name:<24} {sha[:12]}  layout=none（构建时现场拉源码，不落库）", file=sys.stderr)
+            results.append(info)
+            continue
+        dest = _upstream_dir(cfg) / name
         info = materialize_snapshot(proj, sha, version, dest, token, dry_run=args.dry_run)
         if not args.dry_run:
             rec = st["projects"].setdefault(name, {})
@@ -1300,7 +1330,7 @@ def cmd_env(args):
 
     kv = {
         "UB_NAME": proj["name"],
-        "UB_SYNC_LAYOUT": (cfg.get("sync") or {}).get("layout", "repo"),
+        "UB_SYNC_LAYOUT": _project_sync_layout(cfg, proj),
         "UB_UPSTREAM_DIR": (cfg.get("sync") or {}).get("upstream_dir", "upstream"),
         "UB_REPO": proj["repo"],
         "UB_SHA": sha,

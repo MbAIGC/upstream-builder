@@ -117,6 +117,17 @@ upstream/
 
 由 `sync` workflow 负责写入并提交（每天一次 + 手动）。
 
+### 项目级 `sync.layout: "none"`（避开 Push Protection）
+
+`sync` 把上游源码快照提交进管理仓库时会经过 GitHub **Push Protection** 扫描。部分上游把客户端的
+OAuth Client ID / Secret 常量写死在源码里（例如 `creditdaddy` 的 `src/antigravityAuth.js` 被判定为
+Google OAuth Client ID/Secret），`git push` 会被 `GH013` 仓库规则拒绝，rebase 重试也无效。
+
+给该项目单独设 `"sync": { "layout": "none" }`（项目顶层字段，覆盖全局 `sync.layout`）后：
+- `sync-source-all` 不把它下载/写入 `upstream/`，只更新状态里的同步 SHA；
+- `build` 的 `source-step.sh` 按 pin 的 commit SHA 从 codeload 现场下载 tar.gz 到 runner 临时目录，
+  再按原流程执行测试、Docker 构建与 smoke（`UB_SYNC_LAYOUT` 由 `ub.py env` 按项目生效值导出）。
+
 ### 为什么是 `upstream/<name>/` 而不是仓库根目录
 
 上游自带的 `.gitignore` 作用域是**它所在的目录及其所有子目录**，而一个仓库根目录
@@ -213,6 +224,7 @@ docs/verification/          本地实测日志与复现脚本
 | `repo` / `ref` | `ref.type`: `branch` / `tag` / `commit` / `release-latest` |
 | `version_source` | `tag`（有正式版本，如 cline2api）或 `sha`（只有分支，如 cline-pass-switcher-go） |
 | `throttle.min_interval_hours` | 构建节流。上游每天多次提交时用它避免天天重建 |
+| `sync.layout` | 项目级覆盖全局 `sync.layout`：`repo`（源码快照提交进 `upstream/<name>/`）或 `none`（不落库，构建时按固定 SHA 现场从上游 tar.gz 拉源码）。上游源码含内置 OAuth Client Secret 等触发 GitHub Push Protection 时用 `none`（如 `creditdaddy`） |
 | `build.language` | `go` / `python` / `node` / `rust` / `none`（纯镜像项目） |
 | `build.method` | `native` / `dockerfile` / `custom` |
 | `build.package` | **必填且必须是真实入口**。`cline-pass-switcher-go` 的入口是 `./cmd/cline-pass-switcher`，写 `.` 会报 `no Go files` |

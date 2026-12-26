@@ -65,9 +65,14 @@ fi
 git commit -q -m "$msg" -- "$@"
 log "已提交：$msg"
 for i in 1 2 3 4 5; do
-  if git push origin "HEAD:$branch"; then
+  push_out="$(git push origin "HEAD:$branch" 2>&1)" && {
+    printf '%s\n' "$push_out"
     log "已推送到 $branch（第 $i 次尝试）"
     exit 0
+  }
+  printf '%s\n' "$push_out"
+  if printf '%s' "$push_out" | grep -qE 'GH013|repository rule violations|Push Protection|secret-scanning'; then
+    die "推送被 GitHub Push Protection / 仓库规则拦截（非并发冲突，不再重试）。若上游源码含 OAuth Client Secret 等内置常量，可将该项目配置为 sync.layout: none（构建时按固定 SHA 现场拉取源码，不提交进本仓库）。"
   fi
   log "推送被拒（可能另一条 workflow 同时在写），rebase 后重试 #$i"
   if ! git pull --rebase origin "$branch"; then
