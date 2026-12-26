@@ -53,10 +53,10 @@
       "image_digest": "sha256:865880da046442ab96559babeeaa5a9f1c55a869be70c52e78df9a4d46c65f49",
       "last_build_attempt_at": "2026-12-26T14:27:13Z",
       "last_build_attempt_sha": "a3bf4571a6a1caa37a8c0e683161fb93afffcd03",
-      "last_decision": "force",
+      "last_decision": "up-to-date",
       "last_successful_build_at": "2026-12-26T14:27:13Z",
       "last_successful_build_sha": "a3bf4571a6a1caa37a8c0e683161fb93afffcd03",
-      "last_synced_at": "2026-12-26T14:11:54Z",
+      "last_synced_at": "2026-12-26T14:37:27Z",
       "last_synced_sha": "a3bf4571a6a1caa37a8c0e683161fb93afffcd03",
       "platforms": [
         "linux/amd64",
@@ -71,6 +71,6 @@
       "resolved_version": "v2026.12.25.2259"
     }
   },
-  "updated_at": "2026-12-26T14:27:13Z",
+  "updated_at": "2026-12-26T14:37:27Z",
   "version": 1
 }
