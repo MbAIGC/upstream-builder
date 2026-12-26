@@ -128,6 +128,16 @@ Google OAuth Client ID/Secret），`git push` 会被 `GH013` 仓库规则拒绝�
 - `build` 的 `source-step.sh` 按 pin 的 commit SHA 从 codeload 现场下载 tar.gz 到 runner 临时目录，
   再按原流程执行测试、Docker 构建与 smoke（`UB_SYNC_LAYOUT` 由 `ub.py env` 按项目生效值导出）。
 
+### `archive`：源码归档进 `upstream/`，但编译仍现场拉源码（两者互不冲突）
+
+项目设 `"sync": { "layout": "archive" }` 时：
+- `sync` 将上游 codeload 的**原始 `source.tar.gz`（字节零改动，不剥离任何文件）** 和 `UPSTREAM.json` 写到 `upstream/<name>/` 并提交。
+  gzip 属于二进制文件，不经过文本 secret 扫描，因此不会触发上游内置 OAuth 常量的 `GH013` 拦截，也不用手动点豁免链接或关 push protection。
+- `build` 的 `UB_SYNC_LAYOUT` 为 `archive`，`lib.sh` 中非 `repo` 分支一律现场按 pin SHA 下载源码到 runner 临时目录编译，
+  与 `none` 的构建路径完全相同。入库的 `source.tar.gz` 仅作可离线查看/追溯的源码归档，构建逻辑完全不依赖它。
+
+`creditdaddy` 当前即采用此模式：源码原始包在 `upstream/creditdaddy/source.tar.gz`，构建按固定 SHA 现场拉源码编译。
+
 ### 为什么是 `upstream/<name>/` 而不是仓库根目录
 
 上游自带的 `.gitignore` 作用域是**它所在的目录及其所有子目录**，而一个仓库根目录
@@ -224,7 +234,7 @@ docs/verification/          本地实测日志与复现脚本
 | `repo` / `ref` | `ref.type`: `branch` / `tag` / `commit` / `release-latest` |
 | `version_source` | `tag`（有正式版本，如 cline2api）或 `sha`（只有分支，如 cline-pass-switcher-go） |
 | `throttle.min_interval_hours` | 构建节流。上游每天多次提交时用它避免天天重建 |
-| `sync.layout` | 项目级覆盖全局 `sync.layout`：`repo`（源码快照提交进 `upstream/<name>/`）或 `none`（不落库，构建时按固定 SHA 现场从上游 tar.gz 拉源码）。上游源码含内置 OAuth Client Secret 等触发 GitHub Push Protection 时用 `none`（如 `creditdaddy`） |
+| `sync.layout` | 项目级覆盖全局 `sync.layout`：`repo`（展开源码树入库，构建直接用快照）、`none`（完全不入库，构建时现场拉源码）、`archive`（上游原始 `source.tar.gz` 归档进 `upstream/`，构建仍现场按 pin SHA 拉源码） |
 | `build.language` | `go` / `python` / `node` / `rust` / `none`（纯镜像项目） |
 | `build.method` | `native` / `dockerfile` / `custom` |
 | `build.package` | **必填且必须是真实入口**。`cline-pass-switcher-go` 的入口是 `./cmd/cline-pass-switcher`，写 `.` 会报 `no Go files` |

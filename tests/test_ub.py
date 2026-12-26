@@ -235,6 +235,46 @@ class StateAndPlanTests(unittest.TestCase):
         )
         self.assertEqual(json.loads(r_env2.stdout)["UB_SYNC_LAYOUT"], "repo")
 
+    def test_archive_layout_keeps_raw_tarball_and_build_still_fetches_live(self):
+        import subprocess
+        p = base_project("arc", sync={"layout": "archive"})
+        self.assertEqual(ub.validate_config(base_cfg([p])), [])
+        tarball = make_tar_bytes({
+            "main.go": "package main",
+            ".github/workflows/ci.yml": "name: ci",
+            "blob.bin": os.urandom(2048),
+        })
+        d = Path(tempfile.mkdtemp())
+        dest = d / "upstream" / "arc"
+        with mock.patch("urllib.request.urlopen", return_value=FakeResp(tarball)):
+            info = ub.materialize_archive_snapshot(p, SHA1, "v1", dest, None)
+        self.assertTrue(info["changed"])
+        self.assertEqual((dest / "source.tar.gz").read_bytes(), tarball)  # 字节级完全一致
+        up = json.loads((dest / "UPSTREAM.json").read_text())
+        self.assertEqual(up["format"], "tar.gz")
+        self.assertEqual(up["file_count"], 3)  # 原始归档不剥离 .github，含 README 共 3 个文件? main.go+ci.yml+blob.bin=3
+
+        # 再次同步（SHA 未变）不重下、不重写
+        with mock.patch("urllib.request.urlopen", side_effect=AssertionError("不应重复下载")):
+            again = ub.materialize_archive_snapshot(p, SHA1, "v1", dest, None)
+        self.assertFalse(again["changed"])
+
+        # env 输出 archive 布局，且 lib.sh 非 repo 分支把构建源码目录放到临时工作目录（现场拉取）
+        cfg = base_cfg([p])
+        cp = d / "u.json"; cp.write_text(json.dumps(cfg))
+        r_env = subprocess.run(
+            [sys.executable, "-B", str(REPO / "scripts/ub.py"), "env", "--config", str(cp),
+             "--project", "arc", "--sha", SHA1, "--format", "json"],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(json.loads(r_env.stdout)["UB_SYNC_LAYOUT"], "archive")
+        r_bash = subprocess.run(
+            ["bash", "-c", 'source scripts/lib.sh; UB_SYNC_LAYOUT=archive UB_NAME=arc UB_WORK="$1" UB_UPSTREAM_DIR=upstream UB_REPO_ROOT="$2"; unset UB_SRC; ub_init_paths; printf %s "$UB_SRC"',
+             "bash", str(d / "work"), str(REPO)],
+            cwd=REPO, capture_output=True, text=True,
+        )
+        self.assertEqual(r_bash.stdout.strip(), str(d / "work" / "src" / "arc"))
+
 
 class MatrixExpansionTests(unittest.TestCase):
     def test_native_per_arch_extra_targets_not_lost_and_smoke_arch(self):

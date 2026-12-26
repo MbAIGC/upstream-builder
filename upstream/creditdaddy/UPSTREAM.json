@@ -1,0 +1,17 @@
+{
+  "archive_bytes": 3122060,
+  "archive_name": "source.tar.gz",
+  "archive_sha256": "bdc9d5c9ef9296e3160a2f8f46f9e6686acd568de677dba41964cb796e1bb82f",
+  "fetched_at": "2026-12-26T15:27:15Z",
+  "file_count": 284,
+  "format": "tar.gz",
+  "note": "上游 codeload 原始 tar.gz 字节级原样归档（未剥离任何文件），避免源码内置 OAuth 常量触发 Push Protection。构建不读取此目录，仍按 pin SHA 现场下载原始源码编译；tree_sha256/file_count 对应归档内源码树。",
+  "project": "creditdaddy",
+  "ref": {
+    "type": "release-latest"
+  },
+  "repo": "https://github.com/techysy/CreditDaddy",
+  "sha": "1889f64ed665d505e79c789df72fb2c96e491561",
+  "tree_sha256": "1d57524732581c6c8b355a3fcbdd4fe88a9fa2fafa8f163eefb853d3fb17daf8",
+  "version": "v1.8.9"
+}

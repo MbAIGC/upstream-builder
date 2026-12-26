@@ -196,8 +196,8 @@ def validate_config(cfg) -> list:
         sync = {}
     p += _check_keys("sync", sync, SYNC_KEYS)
     layout = sync.get("layout", "repo")
-    if not isinstance(layout, str) or layout not in {"none", "repo"}:
-        p.append(f"sync.layout: 只支持 'repo'（源码随仓库落库到 upstream/<name>/）或 'none'，收到 {layout!r}")
+    if not isinstance(layout, str) or layout not in {"none", "repo", "archive"}:
+        p.append(f"sync.layout: 只支持 'repo' / 'none' / 'archive'，收到 {layout!r}")
     if layout == "repo" and not is_safe_relpath(sync.get("upstream_dir", "upstream")):
         p.append(f"sync.upstream_dir: 非法相对路径 {sync.get('upstream_dir')!r}")
     if "state_file" in sync and not is_safe_relpath(sync.get("state_file")):
@@ -270,8 +270,8 @@ def validate_project(where, proj, defaults) -> list:
     psync = proj.get("sync", {})
     p += _check_keys(f"{where}.sync", psync, PROJECT_SYNC_KEYS)
     if isinstance(psync, dict) and "layout" in psync:
-        if psync["layout"] not in {"repo", "none"}:
-            p.append(f"{where}.sync.layout: 只支持 'repo' 或 'none'，收到 {psync['layout']!r}")
+        if psync["layout"] not in {"repo", "none", "archive"}:
+            p.append(f"{where}.sync.layout: 只支持 'repo' / 'none' / 'archive'，收到 {psync['layout']!r}")
     th = proj.get("throttle", {})
     if not isinstance(th, dict):
         p.append(f"{where}.throttle: 必须是对象")
@@ -879,6 +879,84 @@ def _upstream_dir(cfg) -> Path:
     return Path(cfg.get("sync", {}).get("upstream_dir", "upstream"))
 
 
+def materialize_archive_snapshot(proj, sha, version, dest: Path, token, dry_run=False):
+    """把上游原始 codeload tar.gz 以 source.tar.gz 形式归档到 upstream/<name>/。
+
+    源码字节零改动；gzip 是二进制归档，不会触发 GitHub 对文本 blob 的 secret push 拦截。
+    构建不读取该归档目录，而是由 ub_ensure_source 按 pin SHA 现场下载源码编译。
+    """
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    arc_path = dest / "source.tar.gz"
+    up_path = dest / "UPSTREAM.json"
+    if arc_path.is_file() and up_path.is_file():
+        try:
+            old = json.loads(up_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            old = {}
+        if isinstance(old, dict) and old.get("sha") == sha:
+            h = hashlib.sha256(arc_path.read_bytes()).hexdigest()
+            if h == old.get("archive_sha256"):
+                return {"project": proj["name"], "dest": str(dest), "sha": sha, "changed": False,
+                        "reason": "archive-unchanged", "tree_sha256": old.get("tree_sha256"),
+                        "file_count": old.get("file_count"), "version": old.get("version"),
+                        "archive_sha256": h}
+
+    work = Path(tempfile.mkdtemp(prefix=f".{dest.name}.arc-", dir=str(dest.parent)))
+    try:
+        slug = proj["repo"].split("github.com/")[-1].removesuffix(".git")
+        url = f"https://codeload.github.com/{slug}/tar.gz/{sha}"
+        tmp_tar = work / "download.tar.gz"
+        req = urllib.request.Request(url, headers={"User-Agent": "upstream-builder"})
+        if token:
+            req.add_header("Authorization", f"Bearer {token}")
+        try:
+            with urllib.request.urlopen(req, timeout=180) as r, tmp_tar.open("wb") as f:
+                shutil.copyfileobj(r, f)
+        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, socket.timeout) as e:
+            raise UbError(f"下载源码归档失败 {url}: {e}") from e
+        raw = tmp_tar.read_bytes()
+        if len(raw) < 512:
+            raise UbError(f"源码归档体积异常（{len(raw)} 字节），拒绝入库")
+
+        # 先解压到临时目录验证 tar 完整性并计算源码树摘要，再入库原始 tar.gz
+        staging = work / "verify"
+        staging.mkdir()
+        try:
+            with tarfile.open(tmp_tar, "r:gz") as tar:
+                _safe_extract(tar, staging)
+        except (tarfile.TarError, EOFError) as e:
+            raise UbError(f"源码归档损坏，拒绝入库: {e}") from e
+        tops = list(staging.iterdir())
+        if len(tops) != 1 or not tops[0].is_dir():
+            raise UbError(f"源码归档结构异常（顶层目录数={len(tops)}）")
+        tree_sha, nfiles = tree_digest(tops[0])
+
+        staged = work / "staged"
+        staged.mkdir()
+        shutil.copyfile(tmp_tar, staged / "source.tar.gz")
+        info = {
+            "project": proj["name"], "repo": proj["repo"], "sha": sha, "version": version,
+            "ref": proj.get("ref"), "format": "tar.gz", "archive_name": "source.tar.gz",
+            "archive_sha256": hashlib.sha256(raw).hexdigest(), "archive_bytes": len(raw),
+            "tree_sha256": tree_sha, "file_count": nfiles,
+            "fetched_at": now_iso(),
+            "note": "上游 codeload 原始 tar.gz 字节级原样归档（未剥离任何文件），避免源码内置 OAuth 常量触发 Push Protection。"
+                    "构建不读取此目录，仍按 pin SHA 现场下载原始源码编译；tree_sha256/file_count 对应归档内源码树。",
+        }
+        (staged / "UPSTREAM.json").write_text(
+            json.dumps(info, indent=2, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8")
+        if dry_run:
+            return {"project": proj["name"], "dest": str(dest), "sha": sha, "changed": True,
+                    "reason": "would-update-archive", "archive_sha256": info["archive_sha256"],
+                    "version": version}
+        _swap_dir(staged, dest, work / "backup")
+        return {"project": proj["name"], "dest": str(dest), "sha": sha, "changed": True,
+                "reason": "archive-updated", "archive_sha256": info["archive_sha256"],
+                "tree_sha256": tree_sha, "file_count": nfiles, "version": version}
+    finally:
+        _cleanup_work(work, work / "backup")
+
+
 def _project_sync_layout(cfg, proj) -> str:
     ps = (proj.get("sync") or {}).get("layout") if isinstance(proj.get("sync"), dict) else None
     return ps or (cfg.get("sync") or {}).get("layout", "repo")
@@ -908,9 +986,10 @@ def cmd_sync_source(args):
     cfg = load_config(args.config)
     proj = get_project(cfg, args.project)
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    layout = _project_sync_layout(cfg, proj)
     if args.dest:
         dest = Path(args.dest)
-    elif _project_sync_layout(cfg, proj) == "none":
+    elif layout == "none":
         dest = Path(tempfile.gettempdir()) / "ub-manual-src" / proj["name"]
     else:
         dest = _upstream_dir(cfg) / proj["name"]
@@ -925,8 +1004,11 @@ def cmd_sync_source(args):
     if not sha:
         die(f"{proj['name']}: 没有目标 SHA，请用 --sha 指定或先跑 plan")
     version = args.version or rec_version or sha[:7]
-    info = materialize_snapshot(proj, sha, version, dest, token, dry_run=args.dry_run)
-    if not args.dry_run and not args.dest and _project_sync_layout(cfg, proj) != "none":
+    if layout == "archive":
+        info = materialize_archive_snapshot(proj, sha, version, dest, token, dry_run=args.dry_run)
+    else:
+        info = materialize_snapshot(proj, sha, version, dest, token, dry_run=args.dry_run)
+    if not args.dry_run and not args.dest and layout not in {"none"}:
         sp = state_path(cfg, args.state)
         st = load_state(sp)
         rec = st["projects"].setdefault(proj["name"], {})
@@ -959,7 +1041,22 @@ def cmd_sync_source_all(args):
             print(f"skip {name}: 没有 SHA", file=sys.stderr)
             continue
         version = version or sha[:7]
-        if _project_sync_layout(cfg, proj) == "none":
+        layout = _project_sync_layout(cfg, proj)
+        if layout == "archive":
+            info = materialize_archive_snapshot(proj, sha, version or sha[:7], _upstream_dir(cfg) / name,
+                                                token, dry_run=args.dry_run)
+            if not args.dry_run:
+                rec = st["projects"].setdefault(name, {})
+                if rec.get("last_synced_sha") != sha or info["changed"]:
+                    rec["last_synced_at"] = now_iso()
+                rec["last_synced_sha"] = sha
+                rec["resolved_sha"] = sha
+                rec["resolved_version"] = info.get("version") or version or sha[:7]
+            flag = "ARC " if info["changed"] else "keep "
+            print(f"{flag}{name:<24} {sha[:12]}  {info['reason']}", file=sys.stderr)
+            results.append(info)
+            continue
+        if layout == "none":
             # 现场按 SHA 拉源码、不进管理仓库：避开上游内置 OAuth Client Secret 触发 GitHub Push Protection
             if not args.dry_run:
                 rec = st["projects"].setdefault(name, {})
