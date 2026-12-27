@@ -1,8 +1,8 @@
 {
   "archive_bytes": 843678,
-  "fetched_at": "2026-11-30T13:38:02Z",
-  "file_count": 364,
-  "note": "上游源码归档的快照（等于上游 tar.gz 的内容，不是上游 git 跟踪文件的子集）。上游 .github/ 已剔除，避免其 workflow 在本仓库被执行。",
+  "fetched_at": "2026-12-27T10:15:21Z",
+  "file_count": 360,
+  "note": "上游 tar.gz 源码快照（剔除 .git 与 stripped 列出的目录，如 .github/ 以防上游 workflow 在本仓库执行；tree_sha256 与 file_count 统计剥离后的文件树，不含 UPSTREAM.json 本身）。",
   "project": "cline-pass-switcher-go",
   "ref": {
     "type": "branch",
@@ -13,6 +13,6 @@
   "stripped": [
     ".github"
   ],
-  "tree_sha256": "4e9590983722ef6e68324b44aeabecaa91ae7e15cd8e914df89e024d0f927e5c",
+  "tree_sha256": "1dfb1da18430914be9189a3c8c7641d717a63519de3e600902e424fb3e55f298",
   "version": "94c48ec"
 }
