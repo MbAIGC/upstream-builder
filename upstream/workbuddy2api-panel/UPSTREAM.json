@@ -1,17 +1,17 @@
 {
-  "archive_bytes": 2754110,
-  "fetched_at": "2026-12-26T14:37:27Z",
-  "file_count": 858,
+  "archive_bytes": 2811426,
+  "fetched_at": "2026-12-28T11:27:54Z",
+  "file_count": 882,
   "note": "上游 tar.gz 源码快照（剔除 .git 与 stripped 列出的目录，如 .github/ 以防上游 workflow 在本仓库执行；tree_sha256 与 file_count 统计剥离后的文件树，不含 UPSTREAM.json 本身）。",
   "project": "workbuddy2api-panel",
   "ref": {
     "type": "release-latest"
   },
   "repo": "https://github.com/misakano7545/workbuddy2api-panel",
-  "sha": "a3bf4571a6a1caa37a8c0e683161fb93afffcd03",
+  "sha": "8ace50c9e59c6de04d2d7ea29648477dfdee9cd5",
   "stripped": [
     ".github"
   ],
-  "tree_sha256": "f5d2e9cfd8cb2be23fb1b1d71f28b8558fce02919ddc0ee815617e25ccbde5e0",
-  "version": "v2026.12.25.2259"
+  "tree_sha256": "a1e0576bffc348f36526e07148e50b17f685117d1475961180cb0c8144f6d6a8",
+  "version": "v2026.12.28.1626"
 }

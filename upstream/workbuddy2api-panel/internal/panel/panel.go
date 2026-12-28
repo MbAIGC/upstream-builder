@@ -421,6 +421,13 @@ func (p *Panel) routes() {
 	// 对话级积分归集：一次对话花了多少（只读，扫请求归档，受归档保留期限制）。
 	p.mux.HandleFunc("GET /panel/api/usage/conversations", p.usageConversations)
 	p.mux.HandleFunc("GET /panel/api/model_probes", p.modelProbes)
+	// 外部设备令牌（X-Device-Token）内存推送 API（见 device_token.go）。
+	p.mux.HandleFunc("GET /panel/api/device_token", p.deviceTokenGet)
+	p.mux.HandleFunc("PUT /panel/api/device_token", p.deviceTokenPut)
+	p.mux.HandleFunc("DELETE /panel/api/device_token", p.deviceTokenDelete)
+	p.mux.HandleFunc("POST /panel/api/device_token/refresh", p.deviceTokenRefresh)
+	p.mux.HandleFunc("PUT /panel/api/accounts/{uid}/device_token", p.accountDeviceTokenPut)
+	p.mux.HandleFunc("DELETE /panel/api/accounts/{uid}/device_token", p.accountDeviceTokenDelete)
 	p.mux.HandleFunc("GET /panel/api/config", p.getConfig)
 	p.mux.HandleFunc("POST /panel/api/config", p.saveConfig)
 	// 模型缓存时间统计（辅助设置会话粘性）：每模型样本统计与建议 TTL。
@@ -1670,6 +1677,10 @@ func (p *Panel) accountRemove(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "account not found")
 		return
 	}
+	// 账号删除时清掉它对应的内存推送设备令牌（社区口径：随账号清理，防残留串号）。
+	if p.cfg.Upstream != nil {
+		p.cfg.Upstream.ClearPushedDeviceToken(uid)
+	}
 	fileMsg := ""
 	if a.FilePath != "" {
 		if err := os.Remove(a.FilePath); err != nil && !os.IsNotExist(err) {
@@ -2047,6 +2058,11 @@ func (p *Panel) packages(w http.ResponseWriter, r *http.Request) {
 				it.Error = err.Error()
 				out[i] = it
 				return
+			}
+			// CN 个人号：顺手把上游权威包分布写回池内到期桶（issue #450）。零额外上游
+			// 请求；企业/静态 Key/国际版走别的额度路径，不写回（避免把它们的桶清空）。
+			if !a.UsesEnterpriseBilling() && !a.IsGlobal() {
+				p.cfg.Pool.SetExpiryBuckets(s.UID, poolExpiryBuckets(upstream.ExpiryBucketsFromPackages(packs, time.Now())))
 			}
 			it.Packages = packs
 			it.Remain = remain
