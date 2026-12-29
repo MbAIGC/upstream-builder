@@ -79,8 +79,8 @@
       "last_decision": "sha-changed",
       "last_successful_build_at": "2026-12-28T11:37:20Z",
       "last_successful_build_sha": "8ace50c9e59c6de04d2d7ea29648477dfdee9cd5",
-      "last_synced_at": "2026-12-28T11:27:54Z",
-      "last_synced_sha": "8ace50c9e59c6de04d2d7ea29648477dfdee9cd5",
+      "last_synced_at": "2026-12-29T10:56:51Z",
+      "last_synced_sha": "b4ef84de102c5a45e262e1979db95d5ac261a580",
       "platforms": [
         "linux/amd64",
         "linux/arm64"
@@ -90,8 +90,8 @@
         "type": "release-latest"
       },
       "repo": "https://github.com/misakano7545/workbuddy2api-panel",
-      "resolved_sha": "8ace50c9e59c6de04d2d7ea29648477dfdee9cd5",
-      "resolved_version": "v2026.12.28.1626"
+      "resolved_sha": "b4ef84de102c5a45e262e1979db95d5ac261a580",
+      "resolved_version": "v2026.12.28.2309"
     },
     "zcode2api": {
       "build_status": "success",
@@ -117,6 +117,6 @@
       "resolved_version": "v1.7.7"
     }
   },
-  "updated_at": "2026-12-28T11:37:20Z",
+  "updated_at": "2026-12-29T10:56:51Z",
   "version": 1
 }
