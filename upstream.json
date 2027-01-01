@@ -313,6 +313,38 @@
         "tag_strategy": "upstream-tag",
         "_note": "release.enabled=false：当前不发 GitHub Release，只发布 GHCR 镜像"
       }
+    },
+    {
+      "name": "lxmusic-plugin-release",
+      "repo": "https://github.com/fly818/lxmusic-plugin-release",
+      "ref": {
+        "type": "release-latest"
+      },
+      "version_source": "tag",
+      "sync": {
+        "layout": "none"
+      },
+      "build": {
+        "enabled": false,
+        "language": "none",
+        "method": "none",
+        "test": {
+          "enabled": false,
+          "required": false
+        }
+      },
+      "docker": {
+        "enabled": false
+      },
+      "release": {
+        "enabled": true,
+        "binary": false,
+        "mode": "mirror-assets",
+        "assets": [
+          "lxmusic.jsplugin.zip"
+        ],
+        "tag_strategy": "upstream-tag"
+      }
     }
   ]
 }

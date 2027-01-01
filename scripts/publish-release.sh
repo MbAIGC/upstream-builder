@@ -24,6 +24,8 @@ kv = {
     "UB_METHOD": s.get("method") or "",
     "UB_RELEASE_ENABLED": "true" if s.get("release") else "false",
     "UB_RELEASE_BINARY": "true" if s.get("release_binary") else "false",
+    "UB_RELEASE_MODE": s.get("release_mode") or "build",
+    "UB_RELEASE_ASSETS": " ".join(s.get("release_assets") or []),
     "UB_RELEASE_TAG": s.get("release_tag") or "",
     "UB_RELEASE_TAG_STRATEGY": s.get("release_tag_strategy") or "sha",
 }
@@ -42,13 +44,34 @@ else
   fi
 fi
 
-if ! is_true "${UB_RELEASE_ENABLED:-false}" || ! is_true "${UB_RELEASE_BINARY:-false}"; then
-  log "项目未启用二进制 Release（release.enabled=${UB_RELEASE_ENABLED:-false}, release.binary=${UB_RELEASE_BINARY:-false}），跳过"
+release_mode="${UB_RELEASE_MODE:-build}"
+if ! is_true "${UB_RELEASE_ENABLED:-false}"; then
+  log "项目未启用 Release（release.enabled=${UB_RELEASE_ENABLED:-false}），跳过"
+  exit 0
+fi
+if [ "$release_mode" != "mirror-assets" ] && ! is_true "${UB_RELEASE_BINARY:-false}"; then
+  log "项目未启用二进制 Release（release.binary=${UB_RELEASE_BINARY:-false}），跳过"
   exit 0
 fi
 
-mapfile -t pkgs < <(find "$UB_ARTIFACTS" -name '*.tar.gz' -type f | sort)
-[ "${#pkgs[@]}" -gt 0 ] || die "项目声明了 release.binary=true，但没有任何 .tar.gz 二进制包"
+declare -a assets=()
+if [ "$release_mode" = "mirror-assets" ]; then
+  for aname in ${UB_RELEASE_ASSETS:-}; do
+    f="$(find "$UB_ARTIFACTS" -type f -name "$aname" | sort | head -1)"
+    [ -n "$f" ] || die "镜像资产缺失：未找到 $aname"
+    [ -s "$f" ] || die "镜像资产为空文件：$f"
+    assets+=("$f")
+    [ -f "${f}.sha256" ] && assets+=("${f}.sha256")
+  done
+  [ "${#assets[@]}" -gt 0 ] || die "mirror-assets 未收集到任何待上传资产"
+else
+  mapfile -t pkgs < <(find "$UB_ARTIFACTS" -name '*.tar.gz' -type f | sort)
+  [ "${#pkgs[@]}" -gt 0 ] || die "项目声明了 release.binary=true，但没有任何 .tar.gz 二进制包"
+  for p in "${pkgs[@]}"; do
+    assets+=("$p")
+    [ -f "${p}.sha256" ] && assets+=("${p}.sha256")
+  done
+fi
 
 need gh
 
@@ -83,15 +106,9 @@ cat > "$notes" <<EOF
 | 构建时间 | $(date -u +%Y-%m-%dT%H:%M:%SZ) |
 | 构建方式 | ${language}/${method} |
 
-校验：每个包内附 \`SHA256SUMS\`，同名 \`.sha256\` 为压缩包本身的摘要。
+校验：同名 \`.sha256\` 文件为对应资产文件的 SHA-256 摘要（二进制 tar.gz 包内另附 \`SHA256SUMS\`）。
 许可证与版权声明随包分发，未做任何修改。
 EOF
-
-declare -a assets=()
-for p in "${pkgs[@]}"; do
-  assets+=("$p")
-  [ -f "${p}.sha256" ] && assets+=("${p}.sha256")
-done
 
 exists=0
 view_err="$(gh release view "$tag" 2>&1)" && exists=1 || true

@@ -606,5 +606,103 @@ class RecordAllTests(unittest.TestCase):
         self.assertEqual(rec["last_successful_build_sha"], SHA2)
 
 
+class MirrorAssetsTests(unittest.TestCase):
+    def mirror_project(self, **kw):
+        p = {
+            "name": "lxmusic-plugin-release",
+            "repo": "https://github.com/fly818/lxmusic-plugin-release",
+            "ref": {"type": "release-latest"},
+            "version_source": "tag",
+            "build": {"enabled": False, "language": "none", "method": "none", "test": {"enabled": False}},
+            "docker": {"enabled": False},
+            "release": {
+                "enabled": True, "binary": False, "mode": "mirror-assets",
+                "assets": ["lxmusic.jsplugin.zip"], "tag_strategy": "upstream-tag",
+            },
+        }
+        p.update(kw)
+        return p
+
+    def test_validator_mirror_assets_rules(self):
+        good = self.mirror_project()
+        self.assertEqual(ub.validate_config(base_cfg([good])), [])
+        # mirror-assets 在矩阵里展开成单个无 docker 的 entry
+        entries = ub.expand_entries(good, {"targets": ["linux/amd64"]},
+                                    {"name": good["name"], "sha": SHA1, "version": "3.8.2", "language": "none",
+                                     "method": "none", "docker": False, "release": True})
+        self.assertEqual(len(entries), 1)
+        self.assertFalse(entries[0]["docker"])
+
+        bads = [
+            self.mirror_project(release={"enabled": True, "mode": "mirror-assets", "tag_strategy": "upstream-tag", "assets": ["../evil.zip"]}),
+            self.mirror_project(release={"enabled": True, "mode": "mirror-assets", "tag_strategy": "upstream-tag", "assets": []}),
+            self.mirror_project(ref={"type": "branch", "value": "main"}),
+            self.mirror_project(build={"enabled": True, "language": "go", "method": "native", "package": ".", "binary": "x", "go_version": "1.26"}),
+        ]
+        for bp in bads:
+            self.assertTrue(ub.validate_config(base_cfg([bp])), f"should reject: {bp}")
+
+    def test_download_verifies_official_digest_and_keeps_bytes(self):
+        import http.server
+        import threading
+        data = b"PK\x03\x04 fake plugin zip bytes" * 100
+        good_sha = __import__("hashlib").sha256(data).hexdigest()
+        state = {"digest": f"sha256:{good_sha}", "include_asset": True}
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                srv = self.server
+                if self.path.startswith("/repos/") and "/releases/tags/" in self.path:
+                    assets = []
+                    if state["include_asset"]:
+                        assets.append({
+                            "name": "lxmusic.jsplugin.zip", "size": len(data), "digest": state["digest"],
+                            "browser_download_url": f"http://127.0.0.1:{srv.server_port}/dl/lxmusic.jsplugin.zip",
+                        })
+                    body = json.dumps({"tag_name": "3.8.2", "id": 99, "assets": assets}).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                elif self.path == "/dl/lxmusic.jsplugin.zip":
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                else:
+                    self.send_response(404); self.end_headers()
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            base = f"http://127.0.0.1:{srv.server_port}"
+            d = Path(tempfile.mkdtemp())
+            out = d / "out"
+            s = ub.mirror_release_assets(self.mirror_project(), "3.8.2", ["lxmusic.jsplugin.zip"], out, None, api_base=base)
+            self.assertEqual(s["assets"][0]["sha256"], good_sha)
+            self.assertEqual((out / "lxmusic.jsplugin.zip").read_bytes(), data)
+            self.assertEqual((out / "lxmusic.jsplugin.zip.sha256").read_text(), f"{good_sha}  lxmusic.jsplugin.zip\n")
+
+            # 官方 digest 不匹配：报错且绝不写出部分文件
+            state["digest"] = "sha256:" + "0" * 64
+            out2 = d / "out2"
+            with self.assertRaises(ub.UbError):
+                ub.mirror_release_assets(self.mirror_project(), "3.8.2", ["lxmusic.jsplugin.zip"], out2, None, api_base=base)
+            self.assertFalse((out2 / "lxmusic.jsplugin.zip").exists())
+
+            # 上游 Release 缺少声明的资产：报错
+            state["include_asset"] = False
+            with self.assertRaises(ub.UbError):
+                ub.mirror_release_assets(self.mirror_project(), "3.8.2", ["lxmusic.jsplugin.zip"], d / "out3", None, api_base=base)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
 if __name__ == "__main__":
     unittest.main()

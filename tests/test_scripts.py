@@ -370,5 +370,90 @@ class CommitAndPushTests(unittest.TestCase):
             self.assertNotEqual(r2.returncode, 0)
 
 
+GH_STUB = r'''#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+with open(os.environ["STUB_GH_LOG"], "a") as f:
+    f.write(json.dumps(args) + "\n")
+if args[:2] == ["release", "view"]:
+    if os.environ.get("FAKE_RELEASE_EXISTS", "0") == "1":
+        print("asset.zip")
+        sys.exit(0)
+    sys.stderr.write("release not found\n")
+    sys.exit(1)
+sys.exit(0)
+'''
+
+
+class PublishReleaseMirrorTests(unittest.TestCase):
+    def test_mirror_mode_uploads_zip_as_is_and_writes_released_meta(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            bindir = d / "bin"
+            bindir.mkdir()
+            write_exe(bindir / "gh", GH_STUB)
+            gh_log = d / "gh.jsonl"
+            gh_log.touch()
+
+            arts = d / "group"
+            rdir = arts / "entry" / "release-assets"
+            rdir.mkdir(parents=True)
+            (rdir / "lxmusic.jsplugin.zip").write_bytes(b"zip-bytes-exact")
+            (rdir / "lxmusic.jsplugin.zip.sha256").write_text("abc  lxmusic.jsplugin.zip\n")
+
+            spec = {
+                "name": "lxmusic-plugin-release", "repo": "https://github.com/fly818/lxmusic-plugin-release",
+                "version": "3.8.2", "sha": SHA1, "language": "none", "method": "none",
+                "release": True, "release_binary": False, "release_mode": "mirror-assets",
+                "release_assets": ["lxmusic.jsplugin.zip"],
+                "release_tag": "lxmusic-plugin-release/3.8.2", "release_tag_strategy": "upstream-tag",
+            }
+            sp = d / "spec.json"
+            sp.write_text(json.dumps(spec))
+            out = d / "pub"
+            out.mkdir()
+            env = os.environ.copy()
+            env.update({
+                "PATH": str(bindir) + ":" + env["PATH"], "UB_REPO_ROOT": str(REPO),
+                "UB_ARTIFACTS": str(arts), "UB_OUT": str(out), "UB_PUBLISH_SPEC": str(sp),
+                "STUB_GH_LOG": str(gh_log),
+            })
+            r = subprocess.run(["bash", str(SCRIPTS / "publish-release.sh")], env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            calls = [json.loads(l) for l in gh_log.read_text().splitlines()]
+            create_calls = [a for a in calls if a[:2] == ["release", "create"]]
+            self.assertEqual(len(create_calls), 1)
+            cc = create_calls[0]
+            self.assertEqual(cc[2], "lxmusic-plugin-release/3.8.2")
+            self.assertTrue(any(x.endswith("lxmusic.jsplugin.zip") for x in cc))
+            self.assertTrue(any(x.endswith(".zip.sha256") for x in cc))
+            self.assertNotIn("--prerelease", cc)
+            self.assertTrue((out / "released-lxmusic-plugin-release.json").is_file())
+
+    def test_mirror_mode_missing_expected_asset_fails_without_create(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            bindir = d / "bin"; bindir.mkdir()
+            write_exe(bindir / "gh", GH_STUB)
+            gh_log = d / "gh.jsonl"; gh_log.touch()
+            arts = d / "arts"; arts.mkdir()
+            spec = {
+                "name": "lxmusic-plugin-release", "release": True, "release_binary": False,
+                "release_mode": "mirror-assets", "release_assets": ["lxmusic.jsplugin.zip"],
+                "release_tag": "lxmusic-plugin-release/3.8.2", "release_tag_strategy": "upstream-tag",
+            }
+            sp = d / "spec.json"; sp.write_text(json.dumps(spec))
+            env = os.environ.copy()
+            env.update({
+                "PATH": str(bindir) + ":" + env["PATH"], "UB_REPO_ROOT": str(REPO),
+                "UB_ARTIFACTS": str(arts), "UB_OUT": str(d / "out"), "UB_PUBLISH_SPEC": str(sp),
+                "STUB_GH_LOG": str(gh_log),
+            })
+            r = subprocess.run(["bash", str(SCRIPTS / "publish-release.sh")], env=env, capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0)
+            calls = [json.loads(l) for l in gh_log.read_text().splitlines()]
+            self.assertFalse(any(a[:2] == ["release", "create"] for a in calls))
+
+
 if __name__ == "__main__":
     unittest.main()

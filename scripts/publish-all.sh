@@ -106,6 +106,10 @@ for name, spec in specs.items():
         if spec.get("docker") and n_img > 0:
             candidates.append((name, spec, n_img))
     else:
+        if spec.get("release_mode") == "mirror-assets":
+            if spec.get("release"):
+                candidates.append((name, spec, 0))
+            continue
         rel_bin = spec.get("release_binary")
         if rel_bin is None:
             rel_bin = True
@@ -155,7 +159,21 @@ try:
         for ename, edir, _ in seen_entry_dirs:
             shutil.copytree(edir, gdir / ename, dirs_exist_ok=True)
 
-        if what == "release" and not any(gdir.rglob("*.tar.gz")):
+        if what == "release" and spec.get("release_mode") == "mirror-assets":
+            expected_names = spec.get("release_assets") or []
+            missing_assets = []
+            for aname in expected_names:
+                ok_found = any(
+                    p.is_file() and p.stat().st_size > 0 and (p.parent / (p.name + ".sha256")).is_file()
+                    for p in gdir.rglob(aname)
+                )
+                if not ok_found:
+                    missing_assets.append(aname)
+            if missing_assets:
+                print(f"::error::[{name}] 缺少原样镜像资产或 .sha256 校验文件: {missing_assets}")
+                failed += 1
+                continue
+        elif what == "release" and not any(gdir.rglob("*.tar.gz")):
             print(f"::error::[{name}] 没有打出任何 .tar.gz 二进制包，拒绝发布空 Release")
             failed += 1
             continue

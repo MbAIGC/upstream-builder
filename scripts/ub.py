@@ -154,7 +154,7 @@ DOCKER_KEYS = {
     "provenance", "build_args", "smoke", "platforms", "tags", "native_per_arch", "base_image",
 }
 SMOKE_KEYS = {"container_port", "path", "expect", "timeout", "command", "env"}
-RELEASE_KEYS = {"enabled", "binary", "tag_strategy", "assets"}
+RELEASE_KEYS = {"enabled", "binary", "mode", "tag_strategy", "assets"}
 PROJECT_KEYS = {"name", "repo", "ref", "version_source", "build", "docker", "release", "sync", "throttle"}
 THROTTLE_KEYS = {"min_interval_hours"}
 
@@ -477,24 +477,38 @@ def validate_project(where, proj, defaults) -> list:
     for rk in ("enabled", "binary"):
         if rk in release and not _is_bool(release[rk]):
             p.append(f"{where}.release.{rk}: 必须是布尔值")
+    rmode = release.get("mode", "build")
+    if not isinstance(rmode, str) or rmode not in {"build", "mirror-assets"}:
+        p.append(f"{where}.release.mode: 只支持 'build' 或 'mirror-assets'，收到 {rmode!r}")
     if release.get("enabled") is True:
         ts = release.get("tag_strategy")
         if not isinstance(ts, str) or ts not in TAG_STRATEGIES:
             p.append(f"{where}.release.tag_strategy: 启用发布时必填且必须是 {sorted(TAG_STRATEGIES)} 之一")
         if ts == "upstream-tag" and proj.get("version_source") != "tag":
             p.append(f"{where}.release.tag_strategy: upstream-tag 需要 version_source=tag")
-        if release.get("binary") is True:
-            if not build_enabled:
-                p.append(f"{where}.release.binary: 二进制发布要求 build.enabled=true 且有可编译的产物")
-            if build.get("method") in {"dockerfile", "none"}:
-                p.append(f"{where}.release.binary: method={build.get('method')} 不产出独立二进制，不能 release.binary=true")
         rassets = release.get("assets")
-        if rassets is not None:
-            if not isinstance(rassets, list) or any(
-                not isinstance(x, str) or not re.fullmatch(r"(linux|darwin|windows)-(amd64|arm64|arm)", x)
+        if rmode == "mirror-assets":
+            if build_enabled or docker.get("enabled"):
+                p.append(f"{where}.release.mode: mirror-assets 直搬上游预编译资产，要求 build.enabled=false 且 docker.enabled=false")
+            if isinstance(ref, dict) and ref.get("type") not in {"release-latest", "tag"}:
+                p.append(f"{where}.release.mode: mirror-assets 按上游 Release tag 下载资产，ref.type 须为 release-latest 或 tag")
+            if not isinstance(rassets, list) or not rassets or any(
+                not isinstance(x, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", x) or x in {".", ".."}
                 for x in rassets
             ):
-                p.append(f"{where}.release.assets: 必须是形如 linux-amd64 的目标后缀数组（不能带 /）")
+                p.append(f"{where}.release.assets: mirror-assets 模式必须是上游 Release 资产文件名的非空数组（安全文件名字符）")
+        else:
+            if release.get("binary") is True:
+                if not build_enabled:
+                    p.append(f"{where}.release.binary: 二进制发布要求 build.enabled=true 且有可编译的产物")
+                if build.get("method") in {"dockerfile", "none"}:
+                    p.append(f"{where}.release.binary: method={build.get('method')} 不产出独立二进制，不能 release.binary=true")
+            if rassets is not None:
+                if not isinstance(rassets, list) or any(
+                    not isinstance(x, str) or not re.fullmatch(r"(linux|darwin|windows)-(amd64|arm64|arm)", x)
+                    for x in rassets
+                ):
+                    p.append(f"{where}.release.assets: 必须是形如 linux-amd64 的目标后缀数组（不能带 /）")
     return p
 
 
@@ -1325,6 +1339,7 @@ def cmd_plan(args):
                 "docker": base["docker"],
                 "release": bool(release_cfg.get("enabled")),
                 "release_binary": bool(release_cfg.get("enabled") and release_cfg.get("binary")),
+                "release_mode": release_cfg.get("mode", "build"),
                 "push_tag": push_tag,
                 "promote_tags": promote_tags,
                 "docker_targets": expected_dt,
@@ -1475,6 +1490,7 @@ def cmd_env(args):
         "UB_SMOKE_ARCH": smoke_arch,
         "UB_RELEASE_ENABLED": "true" if release.get("enabled") else "false",
         "UB_RELEASE_BINARY": "true" if (release.get("enabled") and release.get("binary")) else "false",
+        "UB_RELEASE_MODE": release.get("mode", "build"),
         "UB_RELEASE_TAG_STRATEGY": release.get("tag_strategy", ""),
         "UB_RELEASE_ASSETS": " ".join(release.get("assets", []) or []),
         "UB_RELEASE_TAG": release_tag(proj, version),
@@ -1553,6 +1569,71 @@ def cmd_fetch(args):
     sidecar = dest.parent / f"{dest.name}.source.json"
     sidecar.write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(info, indent=2))
+    return 0
+
+
+def mirror_release_assets(proj, tag: str, asset_names, out_dir: Path, token: str | None, api_base: str = "https://api.github.com") -> dict:
+    """从上游指定 tag 的 GitHub Release 原字节下载资产并校验官方 digest，输出到 out_dir（附 .sha256）。"""
+    slug = proj["repo"].split("github.com/")[-1].removesuffix(".git")
+    tag_enc = urllib.parse.quote(str(tag), safe="")
+    rel = github_get(f"{api_base.rstrip('/')}/repos/{slug}/releases/tags/{tag_enc}", token)
+    if not isinstance(rel, dict) or rel.get("tag_name") != str(tag):
+        raise UbError(f"{slug}: 未找到 tag={tag} 对应的 Release（响应 tag={rel.get('tag_name') if isinstance(rel, dict) else None}）")
+    by_name = {a.get("name"): a for a in (rel.get("assets") or []) if isinstance(a, dict)}
+
+    # 先下载并全部校验到临时目录，任何资产缺失/摘要不符都不会写出部分文件到 out_dir
+    out_dir.parent.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix=".mirror-assets-", dir=str(out_dir.parent)))
+    staged = work / "staged"
+    staged.mkdir()
+    try:
+        results = []
+        for name in asset_names:
+            if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", name) or name in {".", ".."}:
+                raise UbError(f"非法资产文件名: {name!r}")
+            a = by_name.get(name)
+            if not a:
+                raise UbError(f"{slug} Release {tag} 中找不到资产 {name!r}（上游现有资产: {sorted(by_name)}）")
+            dl_url = a.get("browser_download_url") or a.get("url")
+            if not dl_url:
+                raise UbError(f"资产 {name} 缺少下载地址")
+            # 公开 Release 资产直接走匿名下载，避免 token 随跨域重定向泄露
+            req = urllib.request.Request(dl_url, headers={"User-Agent": "upstream-builder"})
+            try:
+                with urllib.request.urlopen(req, timeout=180) as r, (staged / name).open("wb") as f:
+                    shutil.copyfileobj(r, f)
+            except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, socket.timeout) as e:
+                raise UbError(f"下载资产 {name} 失败 {dl_url}: {e}") from e
+            data = (staged / name).read_bytes()
+            if isinstance(a.get("size"), int) and len(data) != a["size"]:
+                raise UbError(f"资产 {name} 下载字节数 {len(data)} 与 API size {a['size']} 不一致")
+            digest = hashlib.sha256(data).hexdigest()
+            expected_digest = str(a.get("digest") or "")
+            if expected_digest.startswith("sha256:") and expected_digest.split(":", 1)[1].lower() != digest:
+                raise UbError(f"资产 {name} SHA256 与 GitHub 官方 digest 不符：下载={digest}，官方={expected_digest}")
+            (staged / f"{name}.sha256").write_text(f"{digest}  {name}\n", encoding="utf-8")
+            results.append({"name": name, "size": len(data), "sha256": digest})
+
+        out_dir.mkdir(parents=True, exist_ok=True)
+        for p in staged.iterdir():
+            shutil.copyfile(p, out_dir / p.name)
+        return {"project": proj["name"], "repo": proj["repo"], "tag": str(tag),
+                "release_id": rel.get("id"), "assets": results, "out_dir": str(out_dir)}
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def cmd_mirror_assets(args):
+    cfg = load_config(args.config)
+    proj = get_project(cfg, args.project)
+    tag = args.tag or load_state(state_path(cfg, args.state))["projects"].get(proj["name"], {}).get("resolved_version")
+    if not tag:
+        raise UbError(f"{proj['name']}: 没有上游 Release tag，请用 --tag 指定或先跑 plan")
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    api_base = args.api_base or os.environ.get("UB_GITHUB_API_BASE") or "https://api.github.com"
+    asset_names = proj.get("release", {}).get("assets") or []
+    summary = mirror_release_assets(proj, str(tag), asset_names, Path(args.out), token, api_base=api_base)
+    print(json.dumps(summary, indent=2, ensure_ascii=False))
     return 0
 
 
@@ -1733,7 +1814,9 @@ def cmd_record_all(args):
             entry_summaries.append({"entry": ename, "status": st_e, "error": err_e})
 
         image_expected = any(bool(ee.get("docker")) for ee in expected_entries)
-        rel_expected = bool(spec.get("release_binary") if spec else False)
+        rel_expected = bool(spec and spec.get("release") and (
+            spec.get("release_binary") or spec.get("release_mode") == "mirror-assets"
+        ))
         pub_rec = pub_by_name.get(name)
         rel_rec = rel_by_name.get(name)
         pub_problems = []
@@ -1952,7 +2035,7 @@ def cmd_lockhash(args):
         h.update(str(build.get(k, "")).encode())
     digest = h.hexdigest()[:16]
     print(digest)
-    if not matched:
+    if not matched and build.get("enabled") and build.get("method") == "native":
         print(f"WARN: {proj['name']} ({lang}) 在 {src} 下没有匹配到任何依赖锁文件，"
               f"缓存键将只反映工具链版本", file=sys.stderr)
     print(f"matched={','.join(matched) or '<none>'} hash={digest}", file=sys.stderr)
@@ -2030,6 +2113,14 @@ def build_parser():
     s.add_argument("--dest", required=True)
     s.add_argument("--token")
     s.set_defaults(func=cmd_fetch)
+
+    s = cmd_parser("mirror-assets", help="原字节下载上游 Release 指定资产并校验官方 digest")
+    s.add_argument("--project", required=True)
+    s.add_argument("--tag")
+    s.add_argument("--state")
+    s.add_argument("--out", required=True)
+    s.add_argument("--api-base")
+    s.set_defaults(func=cmd_mirror_assets)
 
     s = cmd_parser("record", help="记录构建结果到 state")
     s.add_argument("--project", required=True)

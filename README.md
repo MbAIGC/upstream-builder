@@ -35,6 +35,12 @@ docker pull ghcr.io/mbaigc/cline2api:v1.6.4
 > 这张表由 `upstream.json` 里的登记项决定。新增一个上游 = 在 `upstream.json` 加一条配置，
 > 然后同步更新本表。
 
+### 纯 Release 资产镜像（无 Docker 镜像，直接下载 zip）
+
+| 上游项目 | 上游仓库 | 本仓库 Release（原字节 zip + `.sha256`） | 说明 |
+|---|---|---|---|
+| **lxmusic-plugin-release**（洛雪音源 / Songloft 插件） | [fly818/lxmusic-plugin-release](https://github.com/fly818/lxmusic-plugin-release) | `https://github.com/MbAIGC/upstream-builder/releases/tag/lxmusic-plugin-release/<上游tag>`（如 `lxmusic-plugin-release/3.8.2`） | 只发 GitHub Release，跟踪上游 `release-latest`；下载 `lxmusic.jsplugin.zip` 后可在 Songloft 本地导入 |
+
 ---
 
 本仓库还包含两份设计文档：
@@ -251,11 +257,13 @@ docs/verification/          本地实测日志与复现脚本
 | `docker.tags` | 支持 `{version}` `{short_sha}` `{sha}` `{name}`；第一个 `sha-*` 固定为不可变标签 |
 | `docker.smoke` | 默认走 `container_port` + `path` + `expect`；特殊监听/状态码场景用 `command` 在容器内探活，可用 `smoke.env` 给容器传 `-e` 环境变量；见下方"健康检查" |
 | `release.tag_strategy` | `upstream-tag` / `sha` / `rolling-prerelease` |
+| `release.mode` | 默认 `build`（发布编译打包出的 tar.gz）；`mirror-assets` = **原字节镜像上游 Release 里指定的资产**（不编译、不重新压缩/改写 zip、不产 Docker 镜像，要求 `build.enabled=false`、`docker.enabled=false`）。下载时先校验 GitHub Release API 的官方 `digest`（SHA256），再附同名 `.sha256` 文件一起发布到本仓库 Release；`mirror-assets` 下 `release.assets` 填上游资产文件名（如 `["lxmusic.jsplugin.zip"]`），且只在该 Release 发布成功后推进 `last_successful_build_sha` |
 
 > **Release tag 带项目前缀**：Release 是仓库级命名空间，N 个项目共用一个仓库，
 > 所以 tag 形如 `cline2api/v1.6.4`、`cline-pass-switcher-go/rolling`，否则会互相覆盖。
 >
-> **当前不发 GitHub Release**：`release.enabled` 都是 `false`，只发布 GHCR 镜像。
+> **GitHub Release 发布范围**：前 5 个服务项目 `release.enabled` 都是 `false`，只发布 GHCR 镜像；
+> `lxmusic-plugin-release` 是预编译插件包分发项目，不出 Docker 镜像，专门用 `release.mode: "mirror-assets"` 发布 GitHub Release。
 > 该 Job 还会被 `plan` 输出的 `has_release` 直接跳过，不占用 runner。
 > 想开回来：把某个项目的 `release.enabled` 改成 `true`（`binary` 与 `tag_strategy` 已经配好，
 > 不用改别的）。Release 的四种情形（新建 / 滚动更新 / 正式版不覆盖 / 只补缺失资产）已用桩程序验证。

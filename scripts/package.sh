@@ -5,6 +5,16 @@ set -euo pipefail
 source "$(dirname "$0")/lib.sh"
 
 : "${UB_SRC:?}" "${UB_DIST:?}" "${UB_OUT:?}"
+
+# 预编译 Release 资产直搬模式：不编译、不重打包，原字节下载上游 Release 资产并附 .sha256
+if [ "${UB_RELEASE_MODE:-build}" = "mirror-assets" ]; then
+  is_true "${UB_RELEASE_ENABLED:-false}" || die "mirror-assets 需要 release.enabled=true"
+  mkdir -p "$UB_OUT/release-assets"
+  log "mirror-assets：原字节同步上游 Release $UB_VERSION 资产到 $UB_OUT/release-assets"
+  ub_python mirror-assets --project "$UB_NAME" --tag "$UB_VERSION" --out "$UB_OUT/release-assets"
+  exit 0
+fi
+
 is_true "${UB_RELEASE_ENABLED:-false}" || { log "release.enabled=false，跳过打包"; exit 0; }
 is_true "${UB_RELEASE_BINARY:-false}" || { log "release.binary=false（Docker-only 项目），跳过打包"; exit 0; }
 
