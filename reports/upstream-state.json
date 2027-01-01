@@ -50,12 +50,12 @@
     "creditdaddy": {
       "build_status": "success",
       "image": "ghcr.io/mbaigc/creditdaddy",
-      "image_digest": "sha256:36c4ef7fd257432add26d8671d26c4d559fb229fb4a2e46d8b84af6f1ff3af49",
-      "last_build_attempt_at": "2026-12-26T15:09:43Z",
-      "last_build_attempt_sha": "1889f64ed665d505e79c789df72fb2c96e491561",
+      "image_digest": "sha256:d49b22707336ede88e293277dba0ce79cc8fffdbbee9f019ee8849e4bd466b85",
+      "last_build_attempt_at": "2027-01-01T11:06:38Z",
+      "last_build_attempt_sha": "65cd7600f80ba89bc647ffbb063355522954dc64",
       "last_decision": "sha-changed",
-      "last_successful_build_at": "2026-12-26T15:09:43Z",
-      "last_successful_build_sha": "1889f64ed665d505e79c789df72fb2c96e491561",
+      "last_successful_build_at": "2027-01-01T11:06:38Z",
+      "last_successful_build_sha": "65cd7600f80ba89bc647ffbb063355522954dc64",
       "last_synced_at": "2027-01-01T11:02:26Z",
       "last_synced_sha": "65cd7600f80ba89bc647ffbb063355522954dc64",
       "platforms": [
@@ -117,6 +117,6 @@
       "resolved_version": "v1.7.7"
     }
   },
-  "updated_at": "2027-01-01T11:02:26Z",
+  "updated_at": "2027-01-01T11:06:38Z",
   "version": 1
 }
