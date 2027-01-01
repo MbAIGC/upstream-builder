@@ -70,6 +70,17 @@
       "resolved_sha": "65cd7600f80ba89bc647ffbb063355522954dc64",
       "resolved_version": "v1.9.0"
     },
+    "lxmusic-plugin-release": {
+      "last_decision": "sha-changed",
+      "last_synced_at": "2027-01-01T15:55:48Z",
+      "last_synced_sha": "38bffb2b7187e643d04b2dad68bde7a231c21b61",
+      "ref": {
+        "type": "release-latest"
+      },
+      "repo": "https://github.com/fly818/lxmusic-plugin-release",
+      "resolved_sha": "38bffb2b7187e643d04b2dad68bde7a231c21b61",
+      "resolved_version": "3.8.2"
+    },
     "workbuddy2api-panel": {
       "build_status": "success",
       "image": "ghcr.io/mbaigc/workbuddy2api-panel",
@@ -117,6 +128,6 @@
       "resolved_version": "v1.7.7"
     }
   },
-  "updated_at": "2027-01-01T11:06:38Z",
+  "updated_at": "2027-01-01T15:55:48Z",
   "version": 1
 }
