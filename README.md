@@ -397,7 +397,7 @@ smoke 门禁（含自定义 `command`）、多架构（amd64+arm64）OCI index �
    需到 Packages 设置里一次性改为 public）。
 2. `docker.native_per_arch=true` 的 `ubuntu-24.04-arm` 原生 runner 与「N 个单架构 archive 经 `imagetools create`
    合成 manifest list」的完整真实 CI 路径（当前 3 个项目都是 `native_per_arch=false` 单 entry 多架构 index，不在此路径）。
-3. 真实 GitHub Release 上传（当前所有项目 `release.enabled=false`；相关脚本已用桩测试覆盖幂等/补资产逻辑）。
+3. ~~真实 GitHub Release 上传~~（已实测：`lxmusic-plugin-release` 的 `mirror-assets` 模式已在 GitHub Actions 真实创建正式 Release `lxmusic-plugin-release/3.8.2` 并通过 `.sha256` 原字节校验；普通二进制 tar.gz 形式的 `release.binary` Release 上传路径有桩测试覆盖，未在正式 Release 上跑过）。
 
 ---
 

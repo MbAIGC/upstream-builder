@@ -286,7 +286,7 @@ jobs:
         with:
           name: published-a${{ github.run_attempt }}
           path: ${{ runner.temp }}/publish
-          if-no-files-found: warn
+          if-no-files-found: ignore
           retention-days: 14
 
   # ---------------------------------------------------------------- 发布 Release
@@ -332,7 +332,7 @@ jobs:
         with:
           name: released-a${{ github.run_attempt }}
           path: ${{ runner.temp }}/release
-          if-no-files-found: warn
+          if-no-files-found: ignore
           retention-days: 14
 
   # ---------------------------------------------------------------- 记录
