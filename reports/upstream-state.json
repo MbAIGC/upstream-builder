@@ -71,12 +71,19 @@
       "resolved_version": "v1.9.0"
     },
     "lxmusic-plugin-release": {
+      "build_status": "success",
+      "last_build_attempt_at": "2027-01-01T15:56:51Z",
+      "last_build_attempt_sha": "38bffb2b7187e643d04b2dad68bde7a231c21b61",
       "last_decision": "sha-changed",
+      "last_successful_build_at": "2027-01-01T15:56:51Z",
+      "last_successful_build_sha": "38bffb2b7187e643d04b2dad68bde7a231c21b61",
       "last_synced_at": "2027-01-01T15:55:48Z",
       "last_synced_sha": "38bffb2b7187e643d04b2dad68bde7a231c21b61",
+      "publish_status": "success",
       "ref": {
         "type": "release-latest"
       },
+      "release_tag": "lxmusic-plugin-release/3.8.2",
       "repo": "https://github.com/fly818/lxmusic-plugin-release",
       "resolved_sha": "38bffb2b7187e643d04b2dad68bde7a231c21b61",
       "resolved_version": "3.8.2"
@@ -128,6 +135,6 @@
       "resolved_version": "v1.7.7"
     }
   },
-  "updated_at": "2027-01-01T15:55:48Z",
+  "updated_at": "2027-01-01T15:56:51Z",
   "version": 1
 }
