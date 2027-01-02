@@ -56,8 +56,8 @@
       "last_decision": "sha-changed",
       "last_successful_build_at": "2027-01-01T11:06:38Z",
       "last_successful_build_sha": "65cd7600f80ba89bc647ffbb063355522954dc64",
-      "last_synced_at": "2027-01-01T11:02:26Z",
-      "last_synced_sha": "65cd7600f80ba89bc647ffbb063355522954dc64",
+      "last_synced_at": "2027-01-02T10:20:54Z",
+      "last_synced_sha": "689baf7718fe280c1dbddc7ad4c23eff76753198",
       "platforms": [
         "linux/amd64",
         "linux/arm64"
@@ -67,14 +67,14 @@
         "type": "release-latest"
       },
       "repo": "https://github.com/techysy/CreditDaddy",
-      "resolved_sha": "65cd7600f80ba89bc647ffbb063355522954dc64",
-      "resolved_version": "v1.9.0"
+      "resolved_sha": "689baf7718fe280c1dbddc7ad4c23eff76753198",
+      "resolved_version": "v1.9.1"
     },
     "lxmusic-plugin-release": {
       "build_status": "success",
       "last_build_attempt_at": "2027-01-01T15:56:51Z",
       "last_build_attempt_sha": "38bffb2b7187e643d04b2dad68bde7a231c21b61",
-      "last_decision": "sha-changed",
+      "last_decision": "up-to-date",
       "last_successful_build_at": "2027-01-01T15:56:51Z",
       "last_successful_build_sha": "38bffb2b7187e643d04b2dad68bde7a231c21b61",
       "last_synced_at": "2027-01-01T15:55:48Z",
@@ -135,6 +135,6 @@
       "resolved_version": "v1.7.7"
     }
   },
-  "updated_at": "2027-01-01T15:56:51Z",
+  "updated_at": "2027-01-02T10:20:54Z",
   "version": 1
 }
